@@ -893,6 +893,143 @@ class TestPfsIntegration(unittest.TestCase):
         self.assertEqual(len(res["history"]), 1)
         self.assertEqual(res["history"][0]["historyComment"], "Unit failed functional step 3\nSent to debug bench")
 
+    def test_analyze_sn_rework_complete_with_must_visit_and_may_visit_fails(self):
+        state = {"rework_outcome": "P", "stock_visited": True, "active_op": None}
+
+        def handler(req):
+            rt = req.get("REQUEST_TYPE")
+            fields, delim = _extract_fields_and_delim(req)
+            if rt == "PfsGetProductionOrderInfo":
+                return _format_rows([{"COMP_ITEM_NUMBER": "BAE13045872", "WORK_ORDER": "MR0009999"}], fields, delim)
+            if rt == "PfsGetOperationCodes":
+                return _format_rows([
+                    {"OPERATION_CODE": "SUBHLD_RESER_CONV", "OPERATION_DESC": "ACCEPT ANY SUB DURING REWORK", "OPERATION_TYPE": "SERIALIZE", "STATION_TYPE": "SUBHLD_RESER_CONV", "STEP_TYPE": "MUST_VISIT", "STEP_ORDER": "10", "ROUTE_VERIFICATION": "Y"},
+                    {"OPERATION_CODE": "INPROCESS_INSP", "OPERATION_DESC": "MANUAL INSPECTION", "OPERATION_TYPE": "INSPECT", "STATION_TYPE": "INSPECT", "STEP_TYPE": "MUST_PASS_ONCE", "STEP_ORDER": "20", "ROUTE_VERIFICATION": "Y"},
+                    {"OPERATION_CODE": "BASY_TEST_DBG", "OPERATION_DESC": "DEBUG TEST STATION FOR BASY", "OPERATION_TYPE": "DEBUG", "STATION_TYPE": "DEBUG", "STEP_TYPE": "MAY_VISIT", "STEP_ORDER": "25", "ROUTE_VERIFICATION": "N"},
+                    {"OPERATION_CODE": "REWORK", "OPERATION_DESC": "REWORK", "OPERATION_TYPE": "REWORK", "STATION_TYPE": "REWORK", "STEP_TYPE": "MUST_PASS_ONCE", "STEP_ORDER": "30", "ROUTE_VERIFICATION": "Y"},
+                    {"OPERATION_CODE": "FINAL_INSP", "OPERATION_DESC": "MANUAL INSPECTION", "OPERATION_TYPE": "INSPECT", "STATION_TYPE": "INSPECT", "STEP_TYPE": "MUST_PASS_ONCE", "STEP_ORDER": "70", "ROUTE_VERIFICATION": "Y"},
+                    {"OPERATION_CODE": "STOCK", "OPERATION_DESC": "Stocking", "OPERATION_TYPE": "STOCK", "STATION_TYPE": "STOCK", "STEP_TYPE": "MUST_VISIT", "STEP_ORDER": "80", "ROUTE_VERIFICATION": "Y"},
+                ], fields, delim)
+            if rt == "PfsGetSnHistory":
+                hist = [
+                    {"CREATE_DATE": "2026-11-19T20:45:05", "SRC_PRODUCTION_ORDER": "MR0009999", "SRC_OPERATION_CODE": "FINAL_INSP", "PASS_FAIL": "P", "WORK_CENTER": "HAJ002", "OPERATOR_ID": "BEI\\meherd", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "<blank>"},
+                    {"CREATE_DATE": "2026-11-19T20:42:26", "SRC_PRODUCTION_ORDER": "MR0009999", "SRC_OPERATION_CODE": "REWORK", "PASS_FAIL": state["rework_outcome"], "WORK_CENTER": "HAJ002", "OPERATOR_ID": "BEI\\meherd", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "<blank>"},
+                    {"CREATE_DATE": "2026-11-19T18:20:18", "SRC_PRODUCTION_ORDER": "MR0009999", "SRC_OPERATION_CODE": "BASY_TEST_DBG", "PASS_FAIL": "F", "WORK_CENTER": "HAJ002", "OPERATOR_ID": "BEI\\meherd", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "Debug fail logged"},
+                    {"CREATE_DATE": "2026-11-19T18:18:09", "SRC_PRODUCTION_ORDER": "MR0009999", "SRC_OPERATION_CODE": "INPROCESS_INSP", "PASS_FAIL": "P", "WORK_CENTER": "HAJ002", "OPERATOR_ID": "BEI\\meherd", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "<blank>"},
+                    {"CREATE_DATE": "2026-11-19T18:17:36", "SRC_PRODUCTION_ORDER": "MR0009999", "SRC_OPERATION_CODE": "SUBHLD_RESER_CONV", "PASS_FAIL": "F", "WORK_CENTER": "HAA002", "OPERATOR_ID": "BEI\\meherd", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "BASY - Delinked from parent: Fails ATE"},
+                ]
+                if state["stock_visited"]:
+                    hist.insert(0, {"CREATE_DATE": "2026-11-19T20:45:28", "SRC_PRODUCTION_ORDER": "MR0009999", "SRC_OPERATION_CODE": "STOCK", "PASS_FAIL": "P", "WORK_CENTER": "HAA045", "OPERATOR_ID": "BEI\\meherd", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "<blank>"})
+                return _format_rows(hist, fields, delim)
+            if rt == "PfsGetSnStatus":
+                return "PfsGetSnStatus Warning: None\r\n\r\n"
+            if rt == "PfsGetSnDefects":
+                return "PfsGetSnDefects Failure: None\r\n\r\n"
+            if rt == "PfsQuery":
+                if state["active_op"] and req.get("OPERATION_CODE") == state["active_op"]:
+                    return "OK\r\n\r\n"
+                return "PfsQuery Failure: Route complete or blocked\r\n\r\n"
+            return "Error: Unexpected\r\n\r\n"
+
+        self.__class__.mock_handler = handler
+
+        # Case 1: Rework unit passed STOCK with non-blocking Fail on MUST_VISIT & MAY_VISIT steps -> COMPLETE
+        res_done = analyze_serial_number("127.0.0.1", "PFSHSP4", "u", "p", "BH3226BAE0644", port=self.pfs_server.port)
+        self.assertTrue(res_done["ok"])
+        self.assertTrue(res_done["found"])
+        self.assertEqual(res_done["overallStatus"], "COMPLETE")
+        self.assertEqual(res_done["summary"]["blockingFailedSteps"], [])
+        self.assertEqual(res_done["summary"]["failedSteps"], ["SUBHLD_RESER_CONV", "BASY_TEST_DBG"])
+        self.assertEqual(res_done["summary"]["remainingRequiredSteps"], [])
+
+        # Case 2: Fail on MUST_PASS_ONCE step (REWORK) with no active operations -> BLOCKED
+        state["rework_outcome"] = "F"
+        res_blocked = analyze_serial_number("127.0.0.1", "PFSHSP4", "u", "p", "BH3226BAE0644", port=self.pfs_server.port)
+        self.assertEqual(res_blocked["overallStatus"], "BLOCKED")
+        self.assertEqual(res_blocked["summary"]["blockingFailedSteps"], ["REWORK"])
+
+    def test_defect_history_date_correlation(self):
+        def handler(req):
+            rt = req.get("REQUEST_TYPE")
+            fields, delim = _extract_fields_and_delim(req)
+            if rt == "PfsGetProductionOrderInfo":
+                return _format_rows([{"COMP_ITEM_NUMBER": "BAE13045872", "WORK_ORDER": "MP0051111"}], fields, delim)
+            if rt == "PfsGetOperationCodes":
+                return _format_rows([
+                    {"OPERATION_CODE": "FP_TEST", "OPERATION_DESC": "Flying Probe", "OPERATION_TYPE": "TEST", "STATION_TYPE": "Test", "STEP_TYPE": "MUST_PASS", "STEP_ORDER": "20"},
+                    {"OPERATION_CODE": "BASY_TEST_DBG", "OPERATION_DESC": "Debug", "OPERATION_TYPE": "DEBUG", "STATION_TYPE": "Debug", "STEP_TYPE": "MAY_VISIT", "STEP_ORDER": "25"},
+                    {"OPERATION_CODE": "REWORK", "OPERATION_DESC": "Rework", "OPERATION_TYPE": "REWORK", "STATION_TYPE": "Rework", "STEP_TYPE": "MUST_PASS_ONCE", "STEP_ORDER": "30"},
+                    {"OPERATION_CODE": "BASY_TEST_RPR", "OPERATION_DESC": "Repair", "OPERATION_TYPE": "REPAIR", "STATION_TYPE": "Repair", "STEP_TYPE": "MAY_VISIT", "STEP_ORDER": "35"},
+                ], fields, delim)
+            if rt == "PfsGetSnHistory":
+                return _format_rows([
+                    {"CREATE_DATE": "2026-11-19T16:40:00", "SRC_PRODUCTION_ORDER": "MP0051111", "SRC_OPERATION_CODE": "BASY_TEST_RPR", "PASS_FAIL": "P", "WORK_CENTER": "HAA01", "OPERATOR_ID": "BEI\\moonap", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "<blank>"},
+                    {"CREATE_DATE": "2026-11-19T16:05:12", "SRC_PRODUCTION_ORDER": "MP0051111", "SRC_OPERATION_CODE": "REWORK", "PASS_FAIL": "P", "WORK_CENTER": "HAA01", "OPERATOR_ID": "BEI\\simonh", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "<blank>"},
+                    {"CREATE_DATE": "2026-11-19T14:22:00", "SRC_PRODUCTION_ORDER": "MP0051111", "SRC_OPERATION_CODE": "BASY_TEST_DBG", "PASS_FAIL": "F", "WORK_CENTER": "HAA02", "OPERATOR_ID": "BEI\\montgph", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "<blank>"},
+                    {"CREATE_DATE": "2026-11-19T12:15:00", "SRC_PRODUCTION_ORDER": "MP0051111", "SRC_OPERATION_CODE": "FP_TEST", "PASS_FAIL": "F", "WORK_CENTER": "HFP01", "OPERATOR_ID": "BEI\\bakerlo", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "<blank>"},
+                    {"CREATE_DATE": "2026-11-19T10:50:56", "SRC_PRODUCTION_ORDER": "MP0051111", "SRC_OPERATION_CODE": "FP_TEST", "PASS_FAIL": "F", "WORK_CENTER": "HFP01", "OPERATOR_ID": "BEI\\bakerlo", "HIST_ITEM_NUMBER": "BAE13045872", "HISTORY_COMMENT": "<blank>"},
+                ], fields, delim)
+            if rt == "PfsGetSnStatus":
+                return "PfsGetSnStatus Warning: None\r\n\r\n"
+            if rt == "PfsGetSnDefects":
+                return _format_rows([
+                    {
+                        "SRC_OPERATION_CODE": "FP_TEST",
+                        "SRC_PRODUCTION_ORDER": "MP0051111",
+                        "FAILURE_CODE": "FAIL",
+                        "FAILURE_ORIGIN": "SMT",
+                        "REF_DES": "U28",
+                        "COMP_ITEM_NUMBER": "BAE6FN672I-M01",
+                        "DEFECT_CODE": "PCAC08",
+                        "DEFECT_QUANTITY": "1",
+                        "IS_REPAIRED": "Y",
+                        "REPAIR_CODE": "REPAIRED",
+                        "DEBUG_TECH": "montgph",
+                        "REPAIR_TECH": "simonh",
+                        "FAILURE_COMMENT": "Low voltage",
+                        "DEBUG_COMMENT": "Replace U28",
+                        "REPAIR_COMMENT": "<blank>",
+                    },
+                    {
+                        "SRC_OPERATION_CODE": "FP_TEST",
+                        "SRC_PRODUCTION_ORDER": "MP0051111",
+                        "FAILURE_CODE": "FAIL",
+                        "FAILURE_ORIGIN": "SMT",
+                        "REF_DES": "U38",
+                        "COMP_ITEM_NUMBER": "BAE8100-3232",
+                        "DEFECT_CODE": "PCAC08",
+                        "DEFECT_QUANTITY": "1",
+                        "IS_REPAIRED": "Y",
+                        "REPAIR_CODE": "REPAIRED",
+                        "DEBUG_TECH": "montgph",
+                        "REPAIR_TECH": "moonap",
+                        "FAILURE_COMMENT": "Up NG",
+                        "DEBUG_COMMENT": "Replace U38",
+                        "REPAIR_COMMENT": "<blank>",
+                    },
+                ], fields, delim)
+            if rt == "PfsQuery":
+                return "PfsQuery Failure: Complete\r\n\r\n"
+            return "Error: Unexpected\r\n\r\n"
+
+        self.__class__.mock_handler = handler
+
+        res = analyze_serial_number("127.0.0.1", "PFSHSP4", "u", "p", "BH4526BAE0068", port=self.pfs_server.port)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["found"])
+        defs = res["defects"]
+        self.assertEqual(len(defs), 2)
+
+        u28, u38 = defs[0], defs[1]
+        self.assertEqual(u28["failureDate"], "2026-11-19T12:15:00")
+        self.assertEqual(u28["failureDateCandidates"], ["2026-11-19T12:15:00", "2026-11-19T10:50:56"])
+        self.assertEqual(u28["debugDate"], "2026-11-19T14:22:00")
+        self.assertEqual(u28["repairDate"], "2026-11-19T16:05:12")
+
+        self.assertEqual(u38["failureDate"], "2026-11-19T12:15:00")
+        self.assertEqual(u38["debugDate"], "2026-11-19T14:22:00")
+        self.assertEqual(u38["repairDate"], "2026-11-19T16:40:00")
+
 
 if __name__ == "__main__":
     unittest.main()

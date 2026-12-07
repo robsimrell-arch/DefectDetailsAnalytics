@@ -1921,15 +1921,21 @@ body {
 }
 
 .table-toolbar {
-  height: 54px;
+  min-height: 54px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  padding: 0 1.25rem;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+  padding: 0.55rem 1.25rem;
   border-bottom: 1px solid var(--border-color);
   background: var(--bg-secondary);
+}
+
+.table-toolbar .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .table-container {
@@ -2015,14 +2021,16 @@ body {
 
 /* Table Pagination & Footer Styles */
 .table-footer {
-  height: 50px;
+  min-height: 50px;
   flex-shrink: 0;
-  padding: 0 1.25rem;
+  padding: 0.5rem 1.25rem;
   border-top: 1px solid var(--border-color);
   background: var(--bg-secondary);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 /* Timeline Trend Chart Section */
@@ -3529,6 +3537,39 @@ body.pfs-drawer-open .main-workspace {
   flex-wrap: wrap;
 }
 
+.pfs-defect-top-right {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.pfs-defect-date {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent-blue);
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+.pfs-defect-date.estimated {
+  color: var(--text-secondary);
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  font-weight: 500;
+}
+
+.pfs-defect-inline-date {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  font-weight: 500;
+  margin-left: 0.15rem;
+}
+
 .pfs-history-meta {
   display: flex;
   flex-wrap: wrap;
@@ -3606,5 +3647,17 @@ body.pfs-drawer-open .main-workspace {
   background: rgba(2, 132, 199, 0.1);
   border-color: rgba(2, 132, 199, 0.35);
   color: #0369a1;
+}
+
+[data-theme="light"] .pfs-defect-date {
+  background: rgba(2, 132, 199, 0.08);
+  border-color: rgba(2, 132, 199, 0.3);
+  color: #0369a1;
+}
+
+[data-theme="light"] .pfs-defect-date.estimated {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #475569;
 }
 

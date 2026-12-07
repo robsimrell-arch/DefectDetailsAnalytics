@@ -29,6 +29,7 @@ class DataStore {
     this.listeners = [];
     this.pendingNotify = false;
     this._datasetLoadPromise = null;
+    this._isLoadingDataset = false;
     this.lastDatasetFingerprint = '';
 
     // Delegate modules
@@ -68,96 +69,118 @@ class DataStore {
     if (this._datasetLoadPromise) return this._datasetLoadPromise;
 
     this._datasetLoadPromise = (async () => {
-      const statusEl = document.getElementById('loader-status-text');
-      const progressContainer = document.getElementById('loader-progress-bar');
-      const progressFill = document.getElementById('loader-progress-fill');
-
-      const updateProgress = (text, percent) => {
-        if (statusEl) statusEl.textContent = text;
-        if (progressContainer && percent !== null) {
-          progressContainer.style.display = 'block';
-          if (progressFill) progressFill.style.width = Math.min(100, Math.max(0, percent)) + '%';
-        }
-      };
-
-      // 1. Instant Cache Load from IndexedDB (<0.15s)
-      let cachedEntry = null;
+      this._isLoadingDataset = true;
       try {
-        cachedEntry = await this.idbManager.getCache('latest_records');
-        if (cachedEntry && Array.isArray(cachedEntry.records) && cachedEntry.records.length > 0) {
-          updateProgress('Instant start from local cache...', 100);
-          this.setRecords(cachedEntry.records, 'DefectDetails.xls', false);
-          if (cachedEntry.updatedAt) {
-            this.lastDatasetFingerprint = cachedEntry.updatedAt;
+        const statusEl = document.getElementById('loader-status-text');
+        const progressContainer = document.getElementById('loader-progress-bar');
+        const progressFill = document.getElementById('loader-progress-fill');
+
+        const updateProgress = (text, percent) => {
+          if (statusEl) statusEl.textContent = text;
+          if (progressContainer && percent !== null) {
+            progressContainer.style.display = 'block';
+            if (progressFill) progressFill.style.width = Math.min(100, Math.max(0, percent)) + '%';
           }
-          this.lastSyncTime = new Date();
-          this.syncStatus = 'connected';
-          this.updateSyncBadgeOnly();
-          const loader = document.getElementById('app-startup-loader');
-          if (loader) loader.classList.add('hidden');
+        };
+
+        // Trigger parallel immediate fetch of live annotations at launch (<0.1s)
+        if (window.location.protocol !== 'file:') {
+          this.loadServerAnnotations();
         }
-      } catch (eCache) {}
 
-      // Trigger parallel immediate fetch of live annotations at launch (<0.1s)
-      if (window.location.protocol !== 'file:') {
-        this.loadServerAnnotations();
-      }
-
-      // 2. Fetch from server if in HTTP mode
-      if (window.location.protocol !== 'file:') {
-        try {
-          let needsFullFetch = true;
-          let serverMtime = "";
+        let serverMtime = '';
+        let serverOnline = false;
+        if (window.location.protocol !== 'file:') {
           try {
             const statRes = await fetch('/api/status?t=' + Date.now(), { cache: 'no-store' });
             if (statRes.ok) {
+              serverOnline = true;
               const statData = await statRes.json();
-              serverMtime = statData.dataset_updated_at || "";
+              serverMtime = statData.dataset_updated_at || '';
               this.lastSyncTime = new Date();
               this.syncStatus = 'connected';
               this.updateSyncBadgeOnly();
-              if (cachedEntry && cachedEntry.updatedAt && serverMtime === cachedEntry.updatedAt && this.rawRecords.length > 0) {
-                needsFullFetch = false;
-                this.lastDatasetFingerprint = serverMtime;
-              }
             }
           } catch (eStat) {}
+        }
 
-          if (needsFullFetch) {
+        let savedFingerprint = '';
+        try {
+          savedFingerprint = localStorage.getItem('DEFECT_APP_DATASET_FINGERPRINT') || '';
+        } catch (eLs) {}
+
+        // Only deserialize 100MB IndexedDB cache if server is offline OR fingerprint matches (or unknown)
+        let loadedFromCache = false;
+        let needsFullFetch = serverOnline;
+        const shouldCheckIDB = !serverOnline || !serverMtime || !savedFingerprint || savedFingerprint === serverMtime;
+
+        if (shouldCheckIDB) {
+          try {
+            let cachedEntry = await this.idbManager.getCache('latest_records');
+            if (cachedEntry && Array.isArray(cachedEntry.records) && cachedEntry.records.length > 0) {
+              const cachedUpdatedAt = cachedEntry.updatedAt || '';
+              if (!serverOnline || !serverMtime || cachedUpdatedAt === serverMtime) {
+                updateProgress('Instant start from local cache...', 100);
+                const cachedRecords = cachedEntry.records;
+                cachedEntry = null;
+                this.setRecords(cachedRecords, 'DefectDetails.xls', false);
+                if (cachedUpdatedAt) {
+                  this.lastDatasetFingerprint = cachedUpdatedAt;
+                  try { localStorage.setItem('DEFECT_APP_DATASET_FINGERPRINT', cachedUpdatedAt); } catch (eLs2) {}
+                }
+                this.lastSyncTime = new Date();
+                this.syncStatus = 'connected';
+                this.updateSyncBadgeOnly();
+                const loader = document.getElementById('app-startup-loader');
+                if (loader) loader.classList.add('hidden');
+                loadedFromCache = true;
+                if (serverOnline && serverMtime && cachedUpdatedAt === serverMtime) {
+                  needsFullFetch = false;
+                }
+              }
+            }
+            cachedEntry = null;
+          } catch (eCache) {}
+        }
+
+        // 2. Fetch from server if in HTTP mode and cache is missing or stale
+        if (window.location.protocol !== 'file:' && needsFullFetch) {
+          try {
             updateProgress('Connecting to data engine...', 20);
             const res = await fetch('/api/dataset');
             if (res.ok) {
               updateProgress('Downloading & parsing defect records...', 60);
-              const data = await res.json();
+              let data = await res.json();
 
               if (Array.isArray(data) && data.length > 0) {
                 updateProgress(`Indexing ${data.length.toLocaleString()} defect records...`, 98);
                 const lastModified = serverMtime || res.headers.get('Last-Modified') || String(Date.now());
                 this.lastDatasetFingerprint = lastModified;
+                try { localStorage.setItem('DEFECT_APP_DATASET_FINGERPRINT', lastModified); } catch (eLs3) {}
                 this.idbManager.setCache(data, lastModified, 'latest_records');
                 this.lastSyncTime = new Date();
                 this.syncStatus = 'connected';
                 this.updateSyncBadgeOnly();
-                setTimeout(() => {
-                  this.setRecords(data, 'DefectDetails.xls', true);
-                  this.lastSyncTime = new Date();
-                  this.syncStatus = 'connected';
-                  this.updateSyncBadgeOnly();
-                  const loader = document.getElementById('app-startup-loader');
-                  if (loader) loader.classList.add('hidden');
-                }, 10);
+                this.setRecords(data, 'DefectDetails.xls', true);
+                data = null;
+                const loader = document.getElementById('app-startup-loader');
+                if (loader) loader.classList.add('hidden');
                 return;
               }
             }
+          } catch (e) {
+            console.warn('[DataStore] loadInitialDatasetAsync failed:', e);
           }
-        } catch (e) {
-          console.warn('[DataStore] loadInitialDatasetAsync failed:', e);
         }
-      }
 
-      // Fallback check
-      if (this.rawRecords.length === 0 && window.SHARED_DEFECT_DATA && window.SHARED_DEFECT_DATA.length > 0) {
-        this.setRecords(window.SHARED_DEFECT_DATA, 'DefectDetails.xls', true);
+        if (loadedFromCache) return;
+
+        // Fallback check
+        if (this.rawRecords.length === 0 && window.SHARED_DEFECT_DATA && window.SHARED_DEFECT_DATA.length > 0) {
+          this.setRecords(window.SHARED_DEFECT_DATA, 'DefectDetails.xls', true);
+        }
+      } finally {
+        this._isLoadingDataset = false;
       }
     })();
 
@@ -629,10 +652,14 @@ class DataStore {
     }
 
     this.currentFilename = filename;
+    this.rawRecords = [];
+    this.treeData = [];
+    if (this.treeNodeMap) this.treeNodeMap.clear();
+
     this.rawRecords = records.map((r, idx) => this.normalizeRecord(r, idx));
 
     this.applyAnnotationsToRecords();
-    this.rawRecords.sort((a, b) => this.parseDate(b.faDate) - this.parseDate(a.faDate));
+    this.rawRecords.sort((a, b) => (b._timestamp || 0) - (a._timestamp || 0));
 
     const { minDateStr, maxDateStr, maxTime } = this.getMinMaxDates();
 
@@ -881,6 +908,25 @@ class DataStore {
     this.notify();
   }
 
+  _setDescendantSelection(node, shouldCheck) {
+    if (!node || !node.childKeys || node.childKeys.length === 0) return;
+    const stack = node.childKeys.slice();
+    while (stack.length > 0) {
+      const k = stack.pop();
+      if (shouldCheck) {
+        this.selectedKeys.add(k);
+      } else {
+        this.selectedKeys.delete(k);
+      }
+      const childNode = this.treeNodeMap.get(k);
+      if (childNode && childNode.childKeys && childNode.childKeys.length > 0) {
+        for (let i = 0; i < childNode.childKeys.length; i++) {
+          stack.push(childNode.childKeys[i]);
+        }
+      }
+    }
+  }
+
   toggleNodeChecked(key, shouldCheck, shouldNotify = true) {
     if (!this.treeNodeMap) return;
     const node = this.treeNodeMap.get(key);
@@ -888,19 +934,10 @@ class DataStore {
 
     if (shouldCheck) {
       this.selectedKeys.add(key);
-      if (node.allDescendantKeys) {
-        for (let i = 0; i < node.allDescendantKeys.length; i++) {
-          this.selectedKeys.add(node.allDescendantKeys[i]);
-        }
-      }
     } else {
       this.selectedKeys.delete(key);
-      if (node.allDescendantKeys) {
-        for (let i = 0; i < node.allDescendantKeys.length; i++) {
-          this.selectedKeys.delete(node.allDescendantKeys[i]);
-        }
-      }
     }
+    this._setDescendantSelection(node, shouldCheck);
 
     let currKey = node.parentKey;
     while (currKey) {
@@ -930,19 +967,10 @@ class DataStore {
       if (!node) continue;
       if (shouldCheck) {
         this.selectedKeys.add(k);
-        if (node.allDescendantKeys) {
-          for (let i = 0; i < node.allDescendantKeys.length; i++) {
-            this.selectedKeys.add(node.allDescendantKeys[i]);
-          }
-        }
       } else {
         this.selectedKeys.delete(k);
-        if (node.allDescendantKeys) {
-          for (let i = 0; i < node.allDescendantKeys.length; i++) {
-            this.selectedKeys.delete(node.allDescendantKeys[i]);
-          }
-        }
       }
+      this._setDescendantSelection(node, shouldCheck);
     }
 
     const visitedParents = new Set();
@@ -996,10 +1024,21 @@ class DataStore {
   }
 
   isNodeIndeterminate(key) {
-    if (this.selectedKeys.has(key)) return false;
+    if (this.selectedKeys.size === 0 || this.selectedKeys.has(key)) return false;
     const node = this.treeNodeMap.get(key);
-    if (!node || !node.allDescendantKeys || node.allDescendantKeys.length === 0) return false;
-    return node.allDescendantKeys.some(dk => this.selectedKeys.has(dk));
+    if (!node || !node.childKeys || node.childKeys.length === 0) return false;
+    const stack = node.childKeys.slice();
+    while (stack.length > 0) {
+      const k = stack.pop();
+      if (this.selectedKeys.has(k)) return true;
+      const childNode = this.treeNodeMap.get(k);
+      if (childNode && childNode.childKeys && childNode.childKeys.length > 0) {
+        for (let i = 0; i < childNode.childKeys.length; i++) {
+          stack.push(childNode.childKeys[i]);
+        }
+      }
+    }
+    return false;
   }
 
   buildTreeNodeMap(tree) {

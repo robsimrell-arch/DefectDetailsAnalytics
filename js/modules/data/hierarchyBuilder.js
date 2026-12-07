@@ -85,6 +85,25 @@ class HierarchyBuilder {
   }
 
   static normalizeRecord(r, idx) {
+    if (
+      r && typeof r === 'object' &&
+      r.customer !== undefined &&
+      r.parentPartNo !== undefined &&
+      r.defectDescription !== undefined &&
+      r._searchStr !== undefined &&
+      r._timestamp !== undefined
+    ) {
+      r.id = r.id || (idx + 1);
+      if (!r.processRecorded) r.processRecorded = 'UNSPECIFIED PROCESS';
+      if (!r.refDes) r.refDes = '[Unassigned Ref Des]';
+      if (!r.confirmedFix) r.confirmedFix = 'Pending';
+      if (r.fixComment === undefined || r.fixComment === null) r.fixComment = '';
+      if (r._confirmedTimestamp === undefined) {
+        r._confirmedTimestamp = r.confirmedAt ? HierarchyBuilder.parseDate(r.confirmedAt) : 0;
+      }
+      return r;
+    }
+
     const parentPart = HierarchyBuilder.getField(r, 'parentPartNo', 'Parent Part No.', 'Parent Part No', 'Parent Part Number', 'ParentPartNo', 'Part Number', 'Part No') || 'UNKNOWN';
     const refDesRaw = HierarchyBuilder.getField(r, 'refDes', 'Ref Des', 'RefDes', 'Reference Designator', 'Ref_Des');
     const serialNo = HierarchyBuilder.getField(r, 'serialNo', 'Serial No.', 'Serial No', 'Serial Number', 'SerialNo', 'SN');
@@ -256,13 +275,12 @@ class HierarchyBuilder {
       if (isValidSn) descNode.snSet.add(rawSn);
 
       if (!descNode.refMap.has(ref)) {
-        descNode.refMap.set(ref, { name: ref, recordCount: 0, totalQty: 0, snSet: new Set(), records: [] });
+        descNode.refMap.set(ref, { name: ref, recordCount: 0, totalQty: 0, snSet: new Set() });
       }
       const refNode = descNode.refMap.get(ref);
       refNode.recordCount += 1;
       refNode.totalQty += qty;
       if (isValidSn) refNode.snSet.add(rawSn);
-      refNode.records.push(rec);
     });
 
     const isSNMode = treeMetric === 'uniqueSN';
@@ -276,43 +294,56 @@ class HierarchyBuilder {
         const procs = Array.from(part.procMap.values()).map(proc => {
           const descs = Array.from(proc.descMap.values()).map(desc => {
             const refs = Array.from(desc.refMap.values()).map(ref => {
-              ref.records.sort((a, b) => (b._timestamp || 0) - (a._timestamp || 0));
-              ref.uniqueSNCount = ref.snSet ? ref.snSet.size : 0;
-              return ref;
+              const uniqueSNCount = ref.snSet ? ref.snSet.size : 0;
+              if (ref.snSet) ref.snSet.clear();
+              return {
+                name: ref.name,
+                recordCount: ref.recordCount,
+                totalQty: ref.totalQty,
+                uniqueSNCount
+              };
             }).sort(countSort);
 
+            const descUniqueSN = desc.snSet ? desc.snSet.size : 0;
+            if (desc.snSet) desc.snSet.clear();
             return {
               name: desc.name,
               recordCount: desc.recordCount,
               totalQty: desc.totalQty,
-              uniqueSNCount: desc.snSet ? desc.snSet.size : 0,
+              uniqueSNCount: descUniqueSN,
               children: refs
             };
           }).sort(countSort);
 
+          const procUniqueSN = proc.snSet ? proc.snSet.size : 0;
+          if (proc.snSet) proc.snSet.clear();
           return {
             name: proc.name,
             recordCount: proc.recordCount,
             totalQty: proc.totalQty,
-            uniqueSNCount: proc.snSet ? proc.snSet.size : 0,
+            uniqueSNCount: procUniqueSN,
             children: descs
           };
         }).sort(countSort);
 
+        const partUniqueSN = part.snSet ? part.snSet.size : 0;
+        if (part.snSet) part.snSet.clear();
         return {
           name: part.name,
           recordCount: part.recordCount,
           totalQty: part.totalQty,
-          uniqueSNCount: part.snSet ? part.snSet.size : 0,
+          uniqueSNCount: partUniqueSN,
           children: procs
         };
       }).sort(alphaSort);
 
+      const custUniqueSN = cust.snSet ? cust.snSet.size : 0;
+      if (cust.snSet) cust.snSet.clear();
       return {
         name: cust.name,
         recordCount: cust.recordCount,
         totalQty: cust.totalQty,
-        uniqueSNCount: cust.snSet ? cust.snSet.size : 0,
+        uniqueSNCount: custUniqueSN,
         children: parts
       };
     }).sort(countSort);
@@ -358,13 +389,11 @@ class HierarchyBuilder {
       node.refDes = refDes;
 
       const childKeys = [];
-      const allDescendantKeys = [];
 
       if (Array.isArray(node.children)) {
         node.children.forEach(child => {
           const childInfo = traverse(child, level + 1, key, customer, parentPartNo, processRecorded, defectDescription);
           childKeys.push(childInfo.key);
-          allDescendantKeys.push(childInfo.key, ...childInfo.allDescendantKeys);
         });
       }
 
@@ -379,7 +408,6 @@ class HierarchyBuilder {
         refDes,
         parentKey,
         childKeys,
-        allDescendantKeys,
         recordCount: node.recordCount,
         totalQty: node.totalQty,
         uniqueSNCount: node.uniqueSNCount

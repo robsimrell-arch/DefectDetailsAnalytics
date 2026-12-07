@@ -200,6 +200,104 @@ def _normalize_op_key(op_code):
     return re.sub(r"\s+", " ", str(op_code or "").strip()).upper()
 
 
+def _normalize_operator_key(op_id):
+    """Normalizes an operator ID by stripping any domain prefix and uppercasing."""
+    cleaned = str(op_id or "").strip()
+    if "\\" in cleaned:
+        cleaned = cleaned.rsplit("\\", 1)[-1]
+    elif "/" in cleaned:
+        cleaned = cleaned.rsplit("/", 1)[-1]
+    return cleaned.strip().upper()
+
+
+def _collect_unique_dates(entries):
+    """Extracts unique non-empty createDate values while preserving newest-first order."""
+    seen = set()
+    dates = []
+    for entry in entries:
+        dt = str(entry.get("createDate", "") or "").strip()
+        if dt and dt not in seen:
+            seen.add(dt)
+            dates.append(dt)
+    return dates
+
+
+def _correlate_operator_dates(scoped_history, tech_id, defect_op_key, preferred_tokens, stage_label):
+    """Matches operator visits in scoped PFS history, preferring stage-relevant operations."""
+    tech_norm = _normalize_operator_key(tech_id)
+    if not tech_norm:
+        return [], ""
+    matches = [
+        h for h in scoped_history
+        if _normalize_operator_key(h.get("operatorId", "")) == tech_norm
+        and str(h.get("createDate", "") or "").strip()
+    ]
+    if not matches:
+        return [], ""
+    preferred = [
+        h for h in matches
+        if _normalize_op_key(h.get("srcOperationCode", "")) == defect_op_key
+        or any(tok in str(h.get("srcOperationCode", "")).upper() for tok in preferred_tokens)
+    ]
+    chosen = preferred if preferred else matches
+    dates = _collect_unique_dates(chosen)
+    chosen_op = str(chosen[0].get("srcOperationCode", "") or "").strip() if chosen else ""
+    source = f"PFS History ({stage_label}: {chosen_op or tech_id})"
+    return dates, source
+
+
+def _correlate_defect_dates(defects, all_history):
+    """Attaches correlated failure, debug, and repair timestamps from PfsGetSnHistory."""
+    if not defects or not all_history:
+        return
+    for d in defects:
+        src_po = str(d.get("srcProductionOrder", "") or "").strip().upper()
+        scoped = [
+            h for h in all_history
+            if not src_po
+            or not h.get("srcProductionOrder")
+            or h["srcProductionOrder"].strip().upper() == src_po
+        ]
+        if not scoped:
+            scoped = list(all_history)
+
+        src_op_raw = str(d.get("srcOperationCode", "") or "").strip()
+        src_op_key = _normalize_op_key(src_op_raw)
+        fail_matches = [
+            h for h in scoped
+            if _normalize_op_key(h.get("srcOperationCode", "")) == src_op_key
+            and h.get("outcome") == "Fail"
+            and str(h.get("createDate", "") or "").strip()
+        ]
+        visit_matches = fail_matches or [
+            h for h in scoped
+            if _normalize_op_key(h.get("srcOperationCode", "")) == src_op_key
+            and str(h.get("createDate", "") or "").strip()
+        ]
+        fail_dates = _collect_unique_dates(visit_matches)
+        d["failureDate"] = fail_dates[0] if fail_dates else ""
+        d["failureDateCandidates"] = fail_dates
+        d["failureDateSource"] = (
+            f"PFS History ({src_op_raw or 'N/A'} {'Fail' if fail_matches else 'Visit'})"
+            if fail_dates
+            else ""
+        )
+
+        dbg_dates, dbg_source = _correlate_operator_dates(
+            scoped, d.get("debugTech", ""), src_op_key, ("DBG", "DEBUG"), "Debug"
+        )
+        d["debugDate"] = dbg_dates[0] if dbg_dates else ""
+        d["debugDateCandidates"] = dbg_dates
+        d["debugDateSource"] = dbg_source
+
+        rep_dates, rep_source = _correlate_operator_dates(
+            scoped, d.get("repairTech", ""), src_op_key, ("RPR", "REPAIR", "REWORK", "RWK"), "Repair"
+        )
+        d["repairDate"] = rep_dates[0] if rep_dates else ""
+        d["repairDateCandidates"] = rep_dates
+        d["repairDateSource"] = rep_source
+
+
 def _is_auth_error(message):
     msg_lower = (message or "").lower()
     return any(kw in msg_lower for kw in _AUTH_KEYWORDS)
@@ -903,13 +1001,17 @@ def analyze_serial_number(
         else:
             off_route_history.append(entry)
 
+    _correlate_defect_dates(defects, all_history)
+
     pre_steps = []
     for idx, step in enumerate(ordered_route):
         op_code = step.get("OPERATION_CODE", "").strip()
         op_key = _normalize_op_key(op_code)
         step_type = step.get("STEP_TYPE", "").strip()
-        is_optional = step_type.upper().startswith("MAY_")
+        step_type_upper = step_type.upper()
+        is_optional = step_type_upper.startswith("MAY_")
         is_required = not is_optional
+        requires_pass = is_required and not step_type_upper.startswith("MUST_VISIT")
 
         visits = history_by_op.get(op_key, [])
         pass_count = sum(1 for v in visits if v["outcome"] in ("Pass", "Visited"))
@@ -940,6 +1042,7 @@ def analyze_serial_number(
             "routeVerification": step.get("ROUTE_VERIFICATION", ""),
             "isOptional": is_optional,
             "isRequired": is_required,
+            "requiresPass": requires_pass,
             "latestOutcome": latest_outcome,
             "isActive": q_info["isActive"],
             "queryStatus": q_info["queryStatus"],
@@ -999,6 +1102,15 @@ def analyze_serial_number(
         s["classification"] = classification
         route_steps.append(s)
 
+    blocking_failed_steps = [
+        s["operationCode"]
+        for s in route_steps
+        if s["classification"] == "failed" and s["requiresPass"]
+    ]
+    has_completed_required = bool(passed_steps) or any(
+        s["isRequired"] and s["latestOutcome"] != "unvisited" for s in route_steps
+    )
+
     open_defect_count = sum(1 for d in defects if not d["isRepaired"])
     repaired_defect_count = sum(1 for d in defects if d["isRepaired"])
 
@@ -1011,11 +1123,11 @@ def analyze_serial_number(
         overall_status = "INACTIVE"
     elif stop_prod:
         overall_status = "PO_HOLD"
-    elif (primary_active_steps or optional_active_steps) and failed_steps:
+    elif (primary_active_steps or optional_active_steps) and blocking_failed_steps:
         overall_status = "ACTIVE_WITH_FAILURE"
     elif primary_active_steps or optional_active_steps:
         overall_status = "ACTIVE"
-    elif not failed_steps and not remaining_required_steps and passed_steps:
+    elif not blocking_failed_steps and not remaining_required_steps and has_completed_required:
         overall_status = "COMPLETE"
     else:
         overall_status = "BLOCKED"
@@ -1045,6 +1157,8 @@ def analyze_serial_number(
             "passedSteps": passed_steps,
             "failedCount": len(failed_steps),
             "failedSteps": failed_steps,
+            "blockingFailedCount": len(blocking_failed_steps),
+            "blockingFailedSteps": blocking_failed_steps,
             "primaryActiveSteps": primary_active_steps,
             "optionalActiveSteps": optional_active_steps,
             "activeCount": len(primary_active_steps) + len(optional_active_steps),

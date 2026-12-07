@@ -35,18 +35,6 @@ class SyncEngine {
       clearInterval(this.syncIntervalId);
     }
     this.syncIntervalId = setInterval(async () => {
-      // Auto-recovery: If rawRecords is empty in HTTP mode, fetch active dataset from server
-      if (this.ds.rawRecords.length === 0 && window.location.protocol !== 'file:') {
-        try {
-          const res = await fetch('/api/dataset');
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data) && data.length > 0) {
-              this.ds.setRecords(data, 'DefectDetails.xls', true);
-            }
-          }
-        } catch (e) {}
-      }
       if (window.location.protocol === 'file:') {
         this.reloadSharedFixAnnotationsScript();
       }
@@ -232,31 +220,40 @@ class SyncEngine {
             }
           }
 
-          const shouldFetchDataset = (this.ds.rawRecords.length === 0) || (remoteMtime && this.ds.lastDatasetFingerprint !== remoteMtime);
+          const shouldFetchDataset = !this.ds._isLoadingDataset && ((this.ds.rawRecords.length === 0) || (remoteMtime && this.ds.lastDatasetFingerprint !== remoteMtime));
+          let datasetReplaced = false;
 
           if (shouldFetchDataset) {
-            const resDs = await fetch(`${baseUrl}/api/dataset?t=` + Date.now(), { cache: 'no-store' });
-            if (resDs.ok) {
-              const remoteRecords = await resDs.json();
-              if (Array.isArray(remoteRecords) && remoteRecords.length > 0) {
-                this.ds.lastDatasetFingerprint = remoteMtime || (remoteRecords.length + '_' + (remoteRecords[0] ? (remoteRecords[0].serialNo || remoteRecords[0].id) : ''));
-                if (this.ds.idbManager) {
-                  this.ds.idbManager.setCache(remoteRecords, this.ds.lastDatasetFingerprint);
+            this.ds._isLoadingDataset = true;
+            try {
+              const resDs = await fetch(`${baseUrl}/api/dataset?t=` + Date.now(), { cache: 'no-store' });
+              if (resDs.ok) {
+                const remoteRecords = await resDs.json();
+                if (Array.isArray(remoteRecords) && remoteRecords.length > 0) {
+                  this.ds.lastDatasetFingerprint = remoteMtime || (remoteRecords.length + '_' + (remoteRecords[0] ? (remoteRecords[0].serialNo || remoteRecords[0].id) : ''));
+                  if (this.ds.idbManager) {
+                    this.ds.idbManager.setCache(remoteRecords, this.ds.lastDatasetFingerprint);
+                  }
+                  this.ds.setRecords(remoteRecords, 'DefectDetails.xls', true);
+                  datasetReplaced = true;
+                  dataChanged = true;
                 }
-                this.ds.setRecords(remoteRecords, 'DefectDetails.xls', true);
-                dataChanged = true;
               }
+            } finally {
+              this.ds._isLoadingDataset = false;
             }
           }
 
-          const changedCount = this.ds.applyAnnotationsToRecords();
-          if (changedCount > 0) dataChanged = true;
+          if (!datasetReplaced) {
+            const changedCount = this.ds.applyAnnotationsToRecords();
+            if (changedCount > 0) dataChanged = true;
 
-          if (dataChanged) {
-            this.ds.buildTree();
-            this.ds.notify();
-          } else {
-            this.updateSyncBadgeOnly();
+            if (dataChanged) {
+              this.ds.buildTree();
+              this.ds.notify();
+            } else {
+              this.updateSyncBadgeOnly();
+            }
           }
           return;
         } catch (eServer) {}

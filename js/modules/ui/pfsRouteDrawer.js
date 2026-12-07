@@ -71,6 +71,178 @@ class PfsRouteDrawer {
     return encodeURIComponent(str || '').replace(/'/g, '%27');
   }
 
+  _normalizeOperator(opId) {
+    let cleaned = String(opId || '').trim();
+    if (cleaned.includes('\\')) {
+      cleaned = cleaned.split('\\').pop();
+    } else if (cleaned.includes('/')) {
+      cleaned = cleaned.split('/').pop();
+    }
+    return cleaned.trim().toUpperCase();
+  }
+
+  _parseLocalDate(rawStr) {
+    const s = String(rawStr || '').trim();
+    if (!s) return null;
+
+    const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+    if (isoMatch) {
+      const y = parseInt(isoMatch[1], 10);
+      const m = parseInt(isoMatch[2], 10);
+      const d = parseInt(isoMatch[3], 10);
+      const hasTime = isoMatch[4] !== undefined;
+      const hr = hasTime ? parseInt(isoMatch[4], 10) : 0;
+      const min = hasTime ? parseInt(isoMatch[5], 10) : 0;
+      const sec = (hasTime && isoMatch[6] !== undefined) ? parseInt(isoMatch[6], 10) : 0;
+      const dt = new Date(y, m - 1, d, hr, min, sec);
+      return isNaN(dt.getTime()) ? null : { date: dt, hasTime };
+    }
+
+    const usMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?\s*(AM|PM)?)?/i);
+    if (usMatch) {
+      const m = parseInt(usMatch[1], 10);
+      const d = parseInt(usMatch[2], 10);
+      const y = parseInt(usMatch[3], 10);
+      const hasTime = usMatch[4] !== undefined;
+      let hr = hasTime ? parseInt(usMatch[4], 10) : 0;
+      const min = hasTime ? parseInt(usMatch[5], 10) : 0;
+      const sec = (hasTime && usMatch[6] !== undefined) ? parseInt(usMatch[6], 10) : 0;
+      if (hasTime && usMatch[7]) {
+        const ampm = usMatch[7].toUpperCase();
+        if (ampm === 'PM' && hr < 12) hr += 12;
+        if (ampm === 'AM' && hr === 12) hr = 0;
+      }
+      const dt = new Date(y, m - 1, d, hr, min, sec);
+      return isNaN(dt.getTime()) ? null : { date: dt, hasTime };
+    }
+
+    return null;
+  }
+
+  _formatShortDateTime(rawStr) {
+    const parsed = this._parseLocalDate(rawStr);
+    if (!parsed) return String(rawStr || '').trim();
+    const dt = parsed.date;
+    const datePart = `${dt.getMonth() + 1}/${dt.getDate()}/${dt.getFullYear()}`;
+    if (!parsed.hasTime) return datePart;
+    const hrs24 = dt.getHours();
+    const mins = String(dt.getMinutes()).padStart(2, '0');
+    const ampm = hrs24 >= 12 ? 'PM' : 'AM';
+    const hrs12 = (hrs24 % 12) || 12;
+    return `${datePart} ${hrs12}:${mins} ${ampm}`;
+  }
+
+  _findDatasetDefectMatch(data, defect) {
+    const records = (window.dataStore && Array.isArray(window.dataStore.rawRecords))
+      ? window.dataStore.rawRecords
+      : [];
+    if (!records.length || !data) return null;
+
+    const snSet = new Set();
+    [data.serialNumber, data.resolvedSerialNumber].forEach(sn => {
+      const cleaned = String(sn || '').trim().toUpperCase();
+      if (cleaned) snSet.add(cleaned);
+    });
+    if (snSet.size === 0) return null;
+
+    const defRef = String(defect.refDes || '').trim().toUpperCase();
+    const defDbg = this._normalizeOperator(defect.debugTech || '');
+    const defFailKey = String(defect.failureComment || '').trim().slice(0, 24).toUpperCase();
+
+    const candidates = [];
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i];
+      if (!r) continue;
+      const recSn = String(r.serialNo || '').trim().toUpperCase();
+      if (!snSet.has(recSn)) continue;
+      const faDate = String(r.faDate || '').trim();
+      if (!faDate) continue;
+      if (defRef && String(r.refDes || '').trim().toUpperCase() !== defRef) continue;
+
+      let score = 0;
+      if (defDbg && this._normalizeOperator(r.debugTech || '') === defDbg) score += 4;
+      if (defFailKey) {
+        const recCmt = `${r.failureComment || ''} ${r.defectComment || ''}`.toUpperCase();
+        if (recCmt.includes(defFailKey)) score += 2;
+      }
+      const parsed = this._parseLocalDate(faDate);
+      const ts = parsed ? parsed.date.getTime() : 0;
+      candidates.push({ faDate, score, ts });
+    }
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => (b.score - a.score) || (b.ts - a.ts));
+
+    const seenDates = new Set();
+    const allDates = [];
+    candidates.forEach(c => {
+      if (!seenDates.has(c.faDate)) {
+        seenDates.add(c.faDate);
+        allDates.push(c.faDate);
+      }
+    });
+    return { faDate: candidates[0].faDate, allDates };
+  }
+
+  _buildInferredDateInfo(rawDate, candidates, sourceLabel) {
+    const cleaned = String(rawDate || '').trim();
+    if (!cleaned) return null;
+    const parsed = this._parseLocalDate(cleaned);
+    const ts = parsed ? parsed.date.getTime() : 0;
+    const candList = Array.isArray(candidates) && candidates.length > 0 ? candidates : [cleaned];
+    let tooltip = `${sourceLabel}: ${cleaned}`;
+    if (candList.length > 1) {
+      tooltip += `\nMatching visits (${candList.length}): ${candList.join(', ')}`;
+    }
+    return {
+      raw: cleaned,
+      display: `~${this._formatShortDateTime(cleaned)}`,
+      estimated: true,
+      ts,
+      tooltip
+    };
+  }
+
+  _resolveDefectDates(data, defect) {
+    let primary = null;
+    const dsMatch = this._findDatasetDefectMatch(data, defect);
+    if (dsMatch) {
+      const parsed = this._parseLocalDate(dsMatch.faDate);
+      const ts = parsed ? parsed.date.getTime() : 0;
+      let tooltip = `TIME\u00B2 F.A. Date: ${dsMatch.faDate}`;
+      if (dsMatch.allDates.length > 1) {
+        tooltip += `\nAll matching TIME\u00B2 records (${dsMatch.allDates.length}): ${dsMatch.allDates.join(', ')}`;
+      }
+      primary = {
+        raw: dsMatch.faDate,
+        display: this._formatShortDateTime(dsMatch.faDate),
+        estimated: false,
+        ts,
+        tooltip
+      };
+    } else if (defect.failureDate) {
+      primary = this._buildInferredDateInfo(
+        defect.failureDate,
+        defect.failureDateCandidates,
+        defect.failureDateSource || 'PFS History'
+      );
+    }
+
+    const debug = this._buildInferredDateInfo(
+      defect.debugDate,
+      defect.debugDateCandidates,
+      defect.debugDateSource || 'PFS History (Debug)'
+    );
+    const repair = this._buildInferredDateInfo(
+      defect.repairDate,
+      defect.repairDateCandidates,
+      defect.repairDateSource || 'PFS History (Repair)'
+    );
+
+    const sortTs = (primary && primary.ts) || (repair && repair.ts) || (debug && debug.ts) || 0;
+    return { primary, debug, repair, sortTs };
+  }
+
   getDefaultConfig() {
     const defSite = this.sites.find(s => s.key === this.defaultSiteKey) || this.sites[0];
     return {
@@ -561,14 +733,14 @@ class PfsRouteDrawer {
     return drawer;
   }
 
-  openDrawer() {
+  openDrawer(options = {}) {
     const drawer = this.ensureDrawerExists();
     const wasOpen = this.isOpen;
     this.isOpen = true;
     drawer.classList.add('open');
     document.body.classList.add('pfs-drawer-open');
     this.updateHeaderBadge();
-    this.render();
+    this.render(options);
 
     if (!wasOpen) {
       this._reflowActiveChart();
@@ -688,7 +860,7 @@ class PfsRouteDrawer {
       this.isLoading = false;
       this.errorMessage = null;
       this.resetViewForNewResult(this.currentData);
-      this.openDrawer();
+      this.openDrawer({ resetScroll: true });
       return;
     }
 
@@ -696,7 +868,7 @@ class PfsRouteDrawer {
     this.isLoading = true;
     this.loadingSerial = sn;
     this.errorMessage = null;
-    this.openDrawer();
+    this.openDrawer({ resetScroll: true });
 
     try {
       const baseUrl = await this.getApiBaseUrl();
@@ -769,7 +941,7 @@ class PfsRouteDrawer {
         this.resetViewForNewResult(data);
       }
 
-      this.render();
+      this.render({ resetScroll: true });
     } catch (err) {
       if (seq !== this.requestSeq) return;
       this.isLoading = false;
@@ -800,7 +972,7 @@ class PfsRouteDrawer {
   setSubTab(tabName) {
     if (tabName !== 'route' && tabName !== 'history' && tabName !== 'defects') return;
     this.activeTab = tabName;
-    this.render();
+    this.render({ bodyOnly: true });
   }
 
   setStepFilter(filterName) {
@@ -812,7 +984,7 @@ class PfsRouteDrawer {
     } else {
       this.stepFilter = filterName || 'all';
     }
-    this.render();
+    this.render({ bodyOnly: true });
   }
 
   toggleStepExpand(encOpCode) {
@@ -823,7 +995,7 @@ class PfsRouteDrawer {
     } else {
       this.expandedSteps.add(opCode);
     }
-    this.render();
+    this.render({ bodyOnly: true });
   }
 
   buildSummaryText(data) {
@@ -1160,13 +1332,32 @@ class PfsRouteDrawer {
     if (defects.length === 0) {
       return '<div class="pfs-empty-tab">No defect records returned by <code>PfsGetSnDefects</code> for this serial number.</div>';
     }
+
+    const enriched = defects.map((d, idx) => ({ d, idx, dates: this._resolveDefectDates(data, d) }));
+    enriched.sort((a, b) => {
+      const aOpen = a.d.isRepaired ? 1 : 0;
+      const bOpen = b.d.isRepaired ? 1 : 0;
+      if (aOpen !== bOpen) return aOpen - bOpen;
+      if (a.dates.sortTs !== b.dates.sortTs) return b.dates.sortTs - a.dates.sortTs;
+      return a.idx - b.idx;
+    });
+
+    const formatInlineDate = (info) => info
+      ? ` <span class="pfs-defect-inline-date mono" title="${this.escapeHtml(info.tooltip)}">&middot; ${this.escapeHtml(info.display)}</span>`
+      : '';
+
     return `
       <div class="pfs-defects-list">
-        ${defects.map(d => {
+        ${enriched.map(({ d, dates }) => {
           const repCls = d.isRepaired ? 'repaired' : 'open';
           const repLabel = d.isRepaired ? 'REPAIRED' : 'OPEN';
           const badgeTitle = `PFS IS_REPAIRED: ${d.isRepairedRaw || 'blank'}${d.repairCode ? ` | Repair Code: ${d.repairCode}` : ''}`;
           const formatNote = text => (String(text).includes('\n') ? '<br/>' : ' ') + this.escapeHtml(text);
+          const primaryDateHtml = dates.primary
+            ? `<span class="pfs-defect-date mono ${dates.primary.estimated ? 'estimated' : ''}" title="${this.escapeHtml(dates.primary.tooltip)}">${this.escapeHtml(dates.primary.display)}</span>`
+            : '';
+          const debugSuffix = `${d.debugTech ? ` (${this.escapeHtml(d.debugTech)}${dates.debug ? ` &middot; <span class="pfs-defect-inline-date mono" title="${this.escapeHtml(dates.debug.tooltip)}">${this.escapeHtml(dates.debug.display)}</span>` : ''})` : (dates.debug ? ` (${`<span class="pfs-defect-inline-date mono" title="${this.escapeHtml(dates.debug.tooltip)}">${this.escapeHtml(dates.debug.display)}</span>`})` : '')}`;
+          const repairSuffix = `${d.repairTech ? ` (${this.escapeHtml(d.repairTech)}${dates.repair ? ` &middot; <span class="pfs-defect-inline-date mono" title="${this.escapeHtml(dates.repair.tooltip)}">${this.escapeHtml(dates.repair.display)}</span>` : ''})` : (dates.repair ? ` (${`<span class="pfs-defect-inline-date mono" title="${this.escapeHtml(dates.repair.tooltip)}">${this.escapeHtml(dates.repair.display)}</span>`})` : '')}`;
           return `
             <div class="pfs-defect-card ${repCls}">
               <div class="pfs-defect-top">
@@ -1176,18 +1367,24 @@ class PfsRouteDrawer {
                   ${d.refDes ? `<span class="tag">Ref: ${this.escapeHtml(d.refDes)}</span>` : ''}
                   ${d.defectCode ? `<span class="tag">${this.escapeHtml(d.defectCode)}</span>` : ''}
                 </div>
-                ${d.defectQuantity ? `<span class="mono" style="font-size:0.75rem; color:var(--text-muted);">Qty: ${this.escapeHtml(d.defectQuantity)}</span>` : ''}
+                ${(primaryDateHtml || d.defectQuantity) ? `
+                  <div class="pfs-defect-top-right">
+                    ${primaryDateHtml}
+                    ${d.defectQuantity ? `<span class="mono" style="font-size:0.75rem; color:var(--text-muted);">Qty: ${this.escapeHtml(d.defectQuantity)}</span>` : ''}
+                  </div>
+                ` : ''}
               </div>
               <div class="pfs-history-meta">
                 ${d.failureCode ? `<span><strong>Failure:</strong> ${this.escapeHtml(d.failureCode)}</span>` : ''}
                 ${d.failureOrigin ? `<span><strong>Origin:</strong> ${this.escapeHtml(d.failureOrigin)}</span>` : ''}
                 ${d.compItemNumber ? `<span><strong>Comp:</strong> ${this.escapeHtml(d.compItemNumber)}</span>` : ''}
                 ${d.repairCode ? `<span><strong>Repair Code:</strong> ${this.escapeHtml(d.repairCode)}</span>` : ''}
-                ${d.repairTech ? `<span><strong>Repair Tech:</strong> ${this.escapeHtml(d.repairTech)}</span>` : ''}
+                ${d.repairTech ? `<span><strong>Repair Tech:</strong> ${this.escapeHtml(d.repairTech)}${formatInlineDate(dates.repair)}</span>` : ''}
+                ${(!d.debugComment && (d.debugTech || dates.debug)) ? `<span><strong>Debug Tech:</strong> ${this.escapeHtml(d.debugTech || 'Unknown')}${formatInlineDate(dates.debug)}</span>` : ''}
               </div>
               ${d.failureComment ? `<div class="pfs-defect-note amber"><strong>Failure:</strong>${formatNote(d.failureComment)}</div>` : ''}
-              ${d.debugComment ? `<div class="pfs-defect-note blue"><strong>Debug${d.debugTech ? ` (${this.escapeHtml(d.debugTech)})` : ''}:</strong>${formatNote(d.debugComment)}</div>` : ''}
-              ${d.repairComment ? `<div class="pfs-defect-note purple"><strong>Repair${d.repairTech ? ` (${this.escapeHtml(d.repairTech)})` : ''}:</strong>${formatNote(d.repairComment)}</div>` : ''}
+              ${d.debugComment ? `<div class="pfs-defect-note blue"><strong>Debug${debugSuffix}:</strong>${formatNote(d.debugComment)}</div>` : ''}
+              ${d.repairComment ? `<div class="pfs-defect-note purple"><strong>Repair${repairSuffix}:</strong>${formatNote(d.repairComment)}</div>` : ''}
             </div>
           `;
         }).join('')}
@@ -1275,7 +1472,7 @@ class PfsRouteDrawer {
     if (data.overallStatus === 'COMPLETE') {
       return `
         <div class="pfs-active-callout complete">
-          <div class="pfs-callout-label">&#10003; All Required Route Steps Passed</div>
+          <div class="pfs-callout-label">&#10003; All Required Route Steps Completed</div>
           <div class="pfs-callout-sub">No active or remaining required operations on PO ${this.escapeHtml(data.selectedProductionOrder)}.</div>
         </div>
       `;
@@ -1348,24 +1545,6 @@ class PfsRouteDrawer {
     const po = data.poInfo || {};
     const pos = data.productionOrders || [];
     const statusMeta = this._getStatusBadgeMeta(data.overallStatus);
-    const hasLinkedContext = Boolean(
-      this.currentContext &&
-      this.currentContext.serialNo &&
-      this.currentContext.serialNo.trim().toUpperCase() === (data.serialNumber || '').trim().toUpperCase()
-    );
-
-    const contextBarHtml = hasLinkedContext ? `
-      <div class="pfs-defect-context-bar">
-        <div class="pfs-defect-context-info">
-          <strong>Linked Record:</strong>
-          <span>${this.escapeHtml(this.currentContext.parentPartNo || 'N/A')} &middot; ${this.escapeHtml(this.currentContext.processRecorded || 'N/A')} &middot; ${this.escapeHtml(this.currentContext.refDes || 'N/A')}</span>
-        </div>
-        <div class="pfs-defect-context-actions">
-          <button type="button" class="btn btn-sm" onclick="window.mainPanel.pfsRouteDrawer.copySummary()" title="Copy one-line PFS summary">Copy Summary</button>
-          <button type="button" class="btn btn-sm pfs-btn-append-memo" onclick="window.mainPanel.pfsRouteDrawer.appendSummaryToMemo()" title="Append PFS route summary to this defect record's Solution Memo">+ Solution Memo</button>
-        </div>
-      </div>
-    ` : '';
 
     const poSelectorHtml = pos.length > 1
       ? `<select class="pfs-po-select mono" onchange="window.mainPanel.pfsRouteDrawer.switchProductionOrder(this.value)">
@@ -1392,8 +1571,6 @@ class PfsRouteDrawer {
     }
 
     return `
-      ${contextBarHtml}
-
       <div class="pfs-unit-summary-card">
         <div class="pfs-unit-top-row">
           <div>
@@ -1412,7 +1589,7 @@ class PfsRouteDrawer {
             <div style="display:flex; align-items:center; gap:0.35rem; font-size:0.72rem; color:var(--text-muted);">
               ${cacheTag}
               ${fetchedDate ? `<span>${this.escapeHtml(fetchedDate)}</span>` : ''}
-              ${!hasLinkedContext ? `<button type="button" class="pfs-inline-copy-btn" onclick="window.mainPanel.pfsRouteDrawer.copySummary()" title="Copy PFS Summary">Copy</button>` : ''}
+              <button type="button" class="pfs-inline-copy-btn" onclick="window.mainPanel.pfsRouteDrawer.copySummary()" title="Copy PFS Summary">Copy</button>
             </div>
           </div>
         </div>
@@ -1464,9 +1641,19 @@ class PfsRouteDrawer {
     `;
   }
 
-  render() {
+  render(options = {}) {
     const drawer = document.getElementById('pfs-route-drawer');
     if (!drawer) return;
+
+    const prevBody = drawer.querySelector('.pfs-drawer-body');
+    const savedScrollTop = (!options.resetScroll && prevBody) ? prevBody.scrollTop : 0;
+
+    if (options.bodyOnly && prevBody) {
+      prevBody.innerHTML = this.renderBodyHtml();
+      if (window.lucide) window.lucide.createIcons({ el: prevBody });
+      prevBody.scrollTop = savedScrollTop;
+      return;
+    }
 
     const cfg = this.getConfig();
     const creds = this.getSessionCreds();
@@ -1501,6 +1688,11 @@ class PfsRouteDrawer {
     `;
 
     if (window.lucide) window.lucide.createIcons({ el: drawer });
+
+    const newBody = drawer.querySelector('.pfs-drawer-body');
+    if (newBody && !options.resetScroll) {
+      newBody.scrollTop = savedScrollTop;
+    }
   }
 }
 
