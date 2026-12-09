@@ -22,6 +22,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 import server
+from backend import auth as pfs_auth
 from backend.config import APP_VERSION
 from backend.pfs_client import (
     PFS_SITES,
@@ -565,7 +566,9 @@ class TestPfsIntegration(unittest.TestCase):
             rt = req.get("REQUEST_TYPE")
             fields, delim = _extract_fields_and_delim(req)
             if rt == "PfsVerifyUserInput":
-                return "OK\r\n\r\n"
+                if req.get("USER_ID") == "BEI\\jdoe" and req.get("PASSWORD") == "pw":
+                    return "OK\r\n\r\n"
+                return "PfsVerifyUserInput Failure: Invalid credentials\r\n\r\n"
             if rt == "PfsGetProductionOrderInfo":
                 return _format_rows([{"COMP_ITEM_NUMBER": "ITEM-HTTP", "WORK_ORDER": "WO-HTTP"}], fields, delim)
             if rt == "PfsGetOperationCodes":
@@ -579,99 +582,151 @@ class TestPfsIntegration(unittest.TestCase):
             return "Error: Unexpected\r\n\r\n"
 
         self.__class__.mock_handler = handler
+        pfs_auth.session_manager.clear_all()
+        orig_host = pfs_auth.AUTH_PFS_HOST
+        orig_port = pfs_auth.AUTH_PFS_PORT
+        orig_db = pfs_auth.AUTH_PFS_DATABASE
+        pfs_auth.AUTH_PFS_HOST = "127.0.0.1"
+        pfs_auth.AUTH_PFS_PORT = self.pfs_server.port
+        pfs_auth.AUTH_PFS_DATABASE = "PFSHSP4"
 
-        # 1. GET /api/status and GET /api/pfs/sites
-        with urllib.request.urlopen(f"{self.http_base}/api/status", timeout=5) as resp:
-            self.assertEqual(resp.status, 200)
-            status_payload = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(status_payload.get("pfs_enabled"))
-            self.assertEqual(status_payload.get("app_version"), APP_VERSION)
+        try:
+            # 1. GET /api/status and GET /api/pfs/sites
+            with urllib.request.urlopen(f"{self.http_base}/api/status", timeout=15) as resp:
+                self.assertEqual(resp.status, 200)
+                status_payload = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(status_payload.get("pfs_enabled"))
+                self.assertTrue(status_payload.get("auth_required"))
+                self.assertEqual(status_payload.get("app_version"), APP_VERSION)
 
-        with urllib.request.urlopen(f"{self.http_base}/api/pfs/sites", timeout=5) as resp:
-            self.assertEqual(resp.status, 200)
-            sites_payload = json.loads(resp.read().decode("utf-8"))
-            self.assertEqual(sites_payload["defaultSiteKey"], "huntsville")
-            self.assertEqual(len(sites_payload["sites"]), len(PFS_SITES))
-            self.assertEqual(sites_payload["sites"][0]["database"], "PFSHSP4")
+            with urllib.request.urlopen(f"{self.http_base}/api/pfs/sites", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                sites_payload = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(sites_payload["defaultSiteKey"], "huntsville")
+                self.assertEqual(len(sites_payload["sites"]), len(PFS_SITES))
+                self.assertEqual(sites_payload["sites"][0]["database"], "PFSHSP4")
 
-        # 2. POST /api/pfs/verify
-        verify_req = urllib.request.Request(
-            f"{self.http_base}/api/pfs/verify",
-            data=json.dumps({
-                "host": "127.0.0.1",
-                "port": self.pfs_server.port,
-                "database": "PFSHSP4",
-                "userId": "jdoe",
-                "password": "pw",
-            }).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(verify_req, timeout=5) as resp:
-            self.assertEqual(resp.status, 200)
-            v_data = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(v_data["ok"])
+            # 2. Unauthenticated POST /api/pfs/sn-route returns 401
+            unauth_route = urllib.request.Request(
+                f"{self.http_base}/api/pfs/sn-route",
+                data=json.dumps({"serialNumber": "SN-HTTP-1"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as unauth_err:
+                urllib.request.urlopen(unauth_route, timeout=5)
+            self.assertEqual(unauth_err.exception.code, 401)
 
-        # 3. POST /api/pfs/sn-route (brand-new unvisited unit via ITEM_NUMBER + SERIAL_NUMBER)
-        route_req = urllib.request.Request(
-            f"{self.http_base}/api/pfs/sn-route",
-            data=json.dumps({
-                "host": "127.0.0.1",
-                "port": self.pfs_server.port,
-                "database": "PFSHSP4",
-                "userId": "jdoe",
-                "password": "pw",
-                "serialNumber": "SN-HTTP-1",
-            }).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(route_req, timeout=5) as resp:
-            self.assertEqual(resp.status, 200)
-            r_data = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(r_data["ok"])
-            self.assertEqual(r_data["itemNumber"], "ITEM-HTTP")
-            self.assertEqual(r_data["selectedProductionOrder"], "WO-HTTP")
-            self.assertEqual(r_data["summary"]["primaryActiveSteps"], ["FCT"])
+            # 3. POST /api/auth/login with bad password returns 401
+            bad_login = urllib.request.Request(
+                f"{self.http_base}/api/auth/login",
+                data=json.dumps({"userId": "BEI\\jdoe", "password": "wrong"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as bad_login_err:
+                urllib.request.urlopen(bad_login, timeout=5)
+            self.assertEqual(bad_login_err.exception.code, 401)
 
-        # 4. 400 validation error
-        bad_req = urllib.request.Request(
-            f"{self.http_base}/api/pfs/sn-route",
-            data=json.dumps({"host": "127.0.0.1", "port": 99999, "database": "PFSHSP4", "userId": "jdoe", "password": "pw", "serialNumber": "SN1"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with self.assertRaises(urllib.error.HTTPError) as http_err:
-            urllib.request.urlopen(bad_req, timeout=5)
-        self.assertEqual(http_err.exception.code, 400)
+            # 4. POST /api/auth/login succeeds & ignores spoofed host/database
+            login_req = urllib.request.Request(
+                f"{self.http_base}/api/auth/login",
+                data=json.dumps({
+                    "host": "evil.example.com",
+                    "port": 12345,
+                    "database": "FAKE_DB",
+                    "userId": "BEI\\jdoe",
+                    "password": "pw",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(login_req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                l_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(l_data["ok"])
+                self.assertTrue(l_data["token"])
+                self.assertEqual(l_data["user"]["username"], "jdoe")
+                self.assertEqual(l_data["user"]["database"], "PFSHSP4")
+                token = l_data["token"]
 
-        # 5. 502 connection error on unreachable port
-        tmp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        tmp_sock.bind(("127.0.0.1", 0))
-        dead_port = tmp_sock.getsockname()[1]
-        tmp_sock.close()
-        dead_req = urllib.request.Request(
-            f"{self.http_base}/api/pfs/verify",
-            data=json.dumps({"host": "127.0.0.1", "port": dead_port, "database": "PFSHSP4", "userId": "jdoe", "password": "pw"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with self.assertRaises(urllib.error.HTTPError) as http_err2:
-            urllib.request.urlopen(dead_req, timeout=10)
-        self.assertEqual(http_err2.exception.code, 502)
+            # 5. POST /api/pfs/verify also works against locked Huntsville target
+            verify_req = urllib.request.Request(
+                f"{self.http_base}/api/pfs/verify",
+                data=json.dumps({"userId": "BEI\\jdoe", "password": "pw"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(verify_req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                v_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(v_data["ok"])
 
-        # 6. Unknown POST endpoint returns JSON 404 instead of dropping connection
-        unknown_req = urllib.request.Request(
-            f"{self.http_base}/api/nonexistent",
-            data=b"{}",
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with self.assertRaises(urllib.error.HTTPError) as http_err3:
-            urllib.request.urlopen(unknown_req, timeout=5)
-        self.assertEqual(http_err3.exception.code, 404)
-        err_body = json.loads(http_err3.exception.read().decode("utf-8"))
-        self.assertFalse(err_body.get("ok"))
+            # 6. Authenticated POST /api/pfs/sn-route uses server-side session credentials
+            route_req = urllib.request.Request(
+                f"{self.http_base}/api/pfs/sn-route",
+                data=json.dumps({"serialNumber": "SN-HTTP-1"}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {token}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(route_req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                r_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(r_data["ok"])
+                self.assertEqual(r_data["itemNumber"], "ITEM-HTTP")
+                self.assertEqual(r_data["selectedProductionOrder"], "WO-HTTP")
+                self.assertEqual(r_data["summary"]["primaryActiveSteps"], ["FCT"])
+
+            # 7. 400 validation error when serialNumber is missing
+            bad_req = urllib.request.Request(
+                f"{self.http_base}/api/pfs/sn-route",
+                data=json.dumps({"serialNumber": ""}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {token}",
+                },
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as http_err:
+                urllib.request.urlopen(bad_req, timeout=5)
+            self.assertEqual(http_err.exception.code, 400)
+
+            # 8. 502 connection error on unreachable port
+            tmp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            tmp_sock.bind(("127.0.0.1", 0))
+            dead_port = tmp_sock.getsockname()[1]
+            tmp_sock.close()
+            pfs_auth.AUTH_PFS_PORT = dead_port
+            dead_req = urllib.request.Request(
+                f"{self.http_base}/api/auth/login",
+                data=json.dumps({"userId": "BEI\\jdoe", "password": "pw"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as http_err2:
+                urllib.request.urlopen(dead_req, timeout=10)
+            self.assertEqual(http_err2.exception.code, 502)
+
+            # 9. Unknown POST endpoint returns JSON 404 instead of dropping connection
+            unknown_req = urllib.request.Request(
+                f"{self.http_base}/api/nonexistent",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as http_err3:
+                urllib.request.urlopen(unknown_req, timeout=5)
+            self.assertEqual(http_err3.exception.code, 404)
+            err_body = json.loads(http_err3.exception.read().decode("utf-8"))
+            self.assertFalse(err_body.get("ok"))
+        finally:
+            pfs_auth.AUTH_PFS_HOST = orig_host
+            pfs_auth.AUTH_PFS_PORT = orig_port
+            pfs_auth.AUTH_PFS_DATABASE = orig_db
+            pfs_auth.session_manager.clear_all()
 
     def test_analyze_sn_skips_pfs_query_on_serialization_station(self):
         def handler(req):

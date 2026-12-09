@@ -1,6 +1,7 @@
 """
 HTTP request handlers and REST routing for Defect Details Analytics.
 """
+from datetime import datetime, timezone
 import os
 import sys
 import json
@@ -10,6 +11,8 @@ import threading
 import subprocess
 import http.server
 
+from . import auth as pfs_auth
+from .auth import session_manager, stamp_solution_comment, public_session_info
 from .config import APP_DIR, APP_VERSION, DEFAULT_PORT, get_config
 from .backup import create_rotating_backup
 from .network_utils import (
@@ -58,7 +61,7 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
         else:
             self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, If-None-Match, If-Modified-Since')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Auth-Token, X-Requested-With, If-None-Match, If-Modified-Since')
         self.send_header('Access-Control-Expose-Headers', 'ETag, Last-Modified, Content-Length')
         self.send_header('Access-Control-Allow-Private-Network', 'true')
         if not getattr(self, '_custom_cache_control', False):
@@ -118,6 +121,68 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
             "password": password,
         }, None
 
+    def _get_bearer_token(self):
+        auth_header = (self.headers.get('Authorization', '') or '').strip()
+        if auth_header.lower().startswith('bearer '):
+            return auth_header[7:].strip()
+        return (self.headers.get('X-Auth-Token', '') or '').strip()
+
+    def _require_auth(self):
+        token = self._get_bearer_token()
+        sess = session_manager.get_session(token)
+        if not sess:
+            self._send_json(401, {
+                "ok": False,
+                "authRequired": True,
+                "error": "PFS login required",
+            })
+            return None
+        return sess
+
+    def _handle_auth_login(self, content_length):
+        payload = self._read_json_body(content_length)
+        if payload is None:
+            return
+        user_id = str(payload.get('userId', '') or '').strip()
+        password = payload.get('password')
+        password = '' if password is None else str(password)
+        if not user_id or not password:
+            self._send_json(400, {"ok": False, "error": "userId and password are required."})
+            return
+
+        host = pfs_auth.AUTH_PFS_HOST
+        port = pfs_auth.AUTH_PFS_PORT
+        database = pfs_auth.AUTH_PFS_DATABASE
+        try:
+            res = verify_credentials(
+                host=host,
+                database=database,
+                user_id=user_id,
+                password=password,
+                port=port,
+            )
+            if res.get("ok"):
+                sess = session_manager.create_session(user_id, password, host, port, database)
+                self._send_json(200, {
+                    "ok": True,
+                    "status": res.get("status", "OK"),
+                    "message": res.get("message", "Credentials verified"),
+                    "token": sess["token"],
+                    "user": public_session_info(sess),
+                })
+            else:
+                self._send_json(401, {
+                    "ok": False,
+                    "status": res.get("status", "Failure"),
+                    "message": res.get("message", "PFS authentication failed."),
+                    "error": res.get("message", "PFS authentication failed."),
+                })
+        except PfsConnectionError as exc:
+            self._send_json(502, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            msg = str(exc).replace(password, '***') if password else str(exc)
+            self._send_json(500, {"ok": False, "error": msg})
+
     def do_OPTIONS(self):
         self.send_response(200)
         self.end_headers()
@@ -147,7 +212,13 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
                 "sync_mode": "onedrive_shared_drive" if is_shared else "local_data_dir",
                 "port": cfg.get('port', DEFAULT_PORT),
                 "dataset_updated_at": str(mtime),
-                "pfs_enabled": True
+                "pfs_enabled": True,
+                "auth_required": True,
+                "auth_site": {
+                    "key": pfs_auth.AUTH_PFS_SITE_KEY,
+                    "name": pfs_auth.AUTH_PFS_SITE_NAME,
+                    "database": pfs_auth.AUTH_PFS_DATABASE,
+                },
             }
             body = json.dumps(res, indent=2).encode('utf-8')
             self.send_response(200)
@@ -155,6 +226,17 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+
+        if clean_path == '/api/auth/session':
+            sess = self._require_auth()
+            if not sess:
+                return
+            self._send_json(200, {
+                "ok": True,
+                "authenticated": True,
+                "user": public_session_info(sess),
+            })
             return
 
         if clean_path == '/api/pfs/sites':
@@ -166,6 +248,9 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if clean_path == '/api/annotations':
+            sess = self._require_auth()
+            if not sess:
+                return
             with annotations_lock:
                 target_dirs = get_all_candidate_data_dirs()
                 annotations = {}
@@ -188,8 +273,17 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
                                                 active_fixes = ('Yes', 'No', 'False Fail', 'Possible False Fail')
                                                 if v.get('confirmedFix') in active_fixes and annotations[k].get('confirmedFix') not in active_fixes:
                                                     annotations[k] = v
-                                                elif v.get('fixComment') and not annotations[k].get('fixComment'):
-                                                    annotations[k]['fixComment'] = v.get('fixComment')
+                                                else:
+                                                    if v.get('fixComment') and not annotations[k].get('fixComment'):
+                                                        annotations[k]['fixComment'] = v.get('fixComment')
+                                                    if v.get('confirmedBy') and not annotations[k].get('confirmedBy'):
+                                                        annotations[k]['confirmedBy'] = v.get('confirmedBy')
+                                                    if v.get('confirmedAt') and not annotations[k].get('confirmedAt'):
+                                                        annotations[k]['confirmedAt'] = v.get('confirmedAt')
+                                                    if v.get('updatedBy') and not annotations[k].get('updatedBy'):
+                                                        annotations[k]['updatedBy'] = v.get('updatedBy')
+                                                    if v.get('updatedAt') and not annotations[k].get('updatedAt'):
+                                                        annotations[k]['updatedAt'] = v.get('updatedAt')
                         except Exception as e:
                             print(f"[ERROR] Failed reading {anns_file}: {e}")
 
@@ -220,6 +314,9 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
         if clean_path == '/api/dataset':
+            sess = self._require_auth()
+            if not sess:
+                return
             accept_enc = self.headers.get('Accept-Encoding', '')
             use_gzip = 'gzip' in accept_enc.lower()
             body, mtime, is_gzipped = get_cached_dataset_body(accept_gzip=use_gzip)
@@ -267,43 +364,33 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
 
+        if clean_path == '/data' or clean_path.startswith('/data/'):
+            sess = self._require_auth()
+            if not sess:
+                return
+
         super().do_GET()
 
     def do_POST(self):
         clean_path = self.path.split('?')[0]
         content_length = int(self.headers.get('Content-Length', 0))
 
-        if clean_path == '/api/pfs/verify':
-            payload = self._read_json_body(content_length)
-            if payload is None:
-                return
-            conn_args, err_msg = self._parse_pfs_connection_args(payload)
-            if err_msg:
-                self._send_json(400, {"ok": False, "error": err_msg})
-                return
-            try:
-                res = verify_credentials(
-                    host=conn_args['host'],
-                    database=conn_args['database'],
-                    user_id=conn_args['user_id'],
-                    password=conn_args['password'],
-                    port=conn_args['port'],
-                )
-                self._send_json(200, res)
-            except PfsConnectionError as exc:
-                self._send_json(502, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                msg = str(exc).replace(conn_args['password'], '***') if conn_args['password'] else str(exc)
-                self._send_json(500, {"ok": False, "error": msg})
+        if clean_path in ('/api/auth/login', '/api/pfs/verify'):
+            self._handle_auth_login(content_length)
+            return
+
+        if clean_path == '/api/auth/logout':
+            token = self._get_bearer_token()
+            session_manager.delete_session(token)
+            self._send_json(200, {"ok": True})
             return
 
         if clean_path == '/api/pfs/sn-route':
+            sess = self._require_auth()
+            if not sess:
+                return
             payload = self._read_json_body(content_length)
             if payload is None:
-                return
-            conn_args, err_msg = self._parse_pfs_connection_args(payload)
-            if err_msg:
-                self._send_json(400, {"ok": False, "error": err_msg})
                 return
             serial_number = str(payload.get('serialNumber', '') or '').strip()
             if not serial_number:
@@ -314,21 +401,22 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
             force_fresh = bool(payload.get('forceFresh', False))
             try:
                 res = analyze_serial_number(
-                    host=conn_args['host'],
-                    database=conn_args['database'],
-                    user_id=conn_args['user_id'],
-                    password=conn_args['password'],
+                    host=sess['host'],
+                    database=sess['database'],
+                    user_id=sess['raw_user_id'],
+                    password=sess['password'],
                     serial_number=serial_number,
                     item_number=item_number,
                     production_order=production_order,
                     force_fresh=force_fresh,
-                    port=conn_args['port'],
+                    port=sess['port'],
                 )
                 self._send_json(200, res)
             except PfsConnectionError as exc:
                 self._send_json(502, {"ok": False, "error": str(exc)})
             except Exception as exc:
-                msg = str(exc).replace(conn_args['password'], '***') if conn_args['password'] else str(exc)
+                pw = sess.get('password', '')
+                msg = str(exc).replace(pw, '***') if pw else str(exc)
                 self._send_json(500, {"ok": False, "error": msg})
             return
 
@@ -370,6 +458,9 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if clean_path == '/api/annotations':
+            sess = self._require_auth()
+            if not sess:
+                return
             if content_length > 1024 * 1024 or content_length <= 0:
                 self.send_response(413)
                 self.send_header('Content-Type', 'application/json')
@@ -380,8 +471,21 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
             post_data = self.rfile.read(content_length)
             try:
                 payload = json.loads(post_data.decode('utf-8'))
-                key = payload.get('key')
+                key = str(payload.get('key', '') or '').strip()
+                saved_entry = None
                 if key:
+                    username = sess['username']
+                    now_iso = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+                    sn = str(payload.get('serialNo', '') or '').strip()
+                    dt = str(payload.get('faDate', '') or '').strip()
+                    ref = str(payload.get('refDes', '') or '').strip()
+                    desc = str(payload.get('defectDescription', '') or '').strip()
+                    alias_key = str(payload.get('aliasKey', '') or '').strip()
+                    if not alias_key and sn and dt:
+                        fallback_k2 = f"{sn}_{dt}"
+                        if fallback_k2 != key:
+                            alias_key = fallback_k2
+
                     with annotations_lock:
                         target_dirs = get_all_candidate_data_dirs()
                         annotations = {}
@@ -398,8 +502,41 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
                                 except Exception:
                                     pass
 
-                        annotations[key] = payload
-                        
+                        existing = annotations.get(key) or (annotations.get(alias_key) if alias_key else None) or {}
+                        prev_comment = str(existing.get('fixComment', '') or '') if isinstance(existing, dict) else ''
+                        incoming_comment = str(payload.get('fixComment', '') or '')
+                        stamped_comment = stamp_solution_comment(prev_comment, incoming_comment, username)
+
+                        prev_fix = str(existing.get('confirmedFix', 'Pending') or 'Pending').strip() if isinstance(existing, dict) else 'Pending'
+                        new_fix = str(payload.get('confirmedFix', 'Pending') or 'Pending').strip() or 'Pending'
+
+                        if new_fix == 'Pending':
+                            confirmed_by = ''
+                            confirmed_at = None
+                        elif new_fix != prev_fix or not (isinstance(existing, dict) and existing.get('confirmedBy')):
+                            confirmed_by = username
+                            confirmed_at = now_iso
+                        else:
+                            confirmed_by = str(existing.get('confirmedBy', '') or '')
+                            confirmed_at = existing.get('confirmedAt') or existing.get('updatedAt') or now_iso
+
+                        saved_entry = {
+                            "key": key,
+                            "serialNo": sn,
+                            "faDate": dt,
+                            "refDes": ref,
+                            "defectDescription": desc,
+                            "confirmedFix": new_fix,
+                            "confirmedBy": confirmed_by,
+                            "confirmedAt": confirmed_at,
+                            "fixComment": stamped_comment,
+                            "updatedBy": username,
+                            "updatedAt": now_iso,
+                        }
+                        annotations[key] = saved_entry
+                        if alias_key and alias_key != key:
+                            annotations[alias_key] = {**saved_entry, "key": alias_key}
+
                         # Write to all candidate dirs (master network share first, then local cache)
                         for td in target_dirs:
                             try:
@@ -418,10 +555,7 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
                             except Exception as eSave:
                                 print(f"[SAVE WARNING] Could not write to {td}: {eSave}")
 
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json')
-                self.end_headers()
-                self.wfile.write(b'{"status":"ok"}')
+                self._send_json(200, {"status": "ok", "annotation": saved_entry})
                 return
             except Exception as e:
                 self.send_response(500)
@@ -430,6 +564,9 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
         if clean_path == '/api/dataset':
+            sess = self._require_auth()
+            if not sess:
+                return
             if content_length > 200 * 1024 * 1024 or content_length <= 0:
                 self.send_response(413)
                 self.send_header('Content-Type', 'application/json')

@@ -237,7 +237,7 @@ class MainPanel {
   renderStats(records) { this.summaryCards.renderStats(records); }
   updateKpiSyncState(state) { this.summaryCards.updateKpiSyncState(state); }
   countUniqueSerialNumbers(recordList) { return this.summaryCards.countUniqueSerialNumbers(recordList); }
-  formatConfirmedDate(status, timestamp) { return this.summaryCards.formatConfirmedDate(status, timestamp); }
+  formatConfirmedDate(status, timestamp, confirmedBy = '') { return this.annotationModal.formatConfirmedDate(status, timestamp, confirmedBy); }
 
   // RecordsTable delegation
   handleSort(column) { this.recordsTable.handleSort(column); }
@@ -289,14 +289,14 @@ class MainPanel {
   handleEncodedFixCommentInput(encSerialNo, encFaDate, encRefDes, encDefectDesc, newComment) {
     this.annotationModal.handleEncodedFixCommentInput(encSerialNo, encFaDate, encRefDes, encDefectDesc, newComment);
   }
-  handleEncodedFixCommentChange(encSerialNo, encFaDate, encRefDes, encDefectDesc, newComment) {
-    this.annotationModal.handleEncodedFixCommentChange(encSerialNo, encFaDate, encRefDes, encDefectDesc, newComment);
+  handleEncodedFixCommentChange(encSerialNo, encFaDate, encRefDes, encDefectDesc, newComment, inputEl = null) {
+    this.annotationModal.handleEncodedFixCommentChange(encSerialNo, encFaDate, encRefDes, encDefectDesc, newComment, inputEl);
   }
   handleFixStatusChange(serialNo, faDate, refDes, defectDescription, newStatus, selectEl = null) {
     this.annotationModal.handleFixStatusChange(serialNo, faDate, refDes, defectDescription, newStatus, selectEl);
   }
-  handleFixCommentChange(serialNo, faDate, refDes, defectDescription, newComment, isDebounced = false) {
-    this.annotationModal.handleFixCommentChange(serialNo, faDate, refDes, defectDescription, newComment, isDebounced);
+  handleFixCommentChange(serialNo, faDate, refDes, defectDescription, newComment, isDebounced = false, inputEl = null) {
+    this.annotationModal.handleFixCommentChange(serialNo, faDate, refDes, defectDescription, newComment, isDebounced, inputEl);
   }
   openServerSettingsModal() { this.annotationModal.openServerSettingsModal(); }
   closeServerSettingsModal(event) { this.annotationModal.closeServerSettingsModal(event); }

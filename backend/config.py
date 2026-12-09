@@ -21,7 +21,7 @@ else:
     APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DEFAULT_PORT = 8080
-DEFAULT_APP_VERSION = "13.6"
+DEFAULT_APP_VERSION = "13.7"
 CONFIG_FILE = os.path.join(APP_DIR, 'data', 'shared_config.json')
 
 

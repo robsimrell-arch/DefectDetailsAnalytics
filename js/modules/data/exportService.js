@@ -21,7 +21,7 @@ class ExportService {
     const headers = [
       'Customer', 'Parent Part No.', 'Serial No.', 'F.A. Date', 'Process Recorded',
       'Defect Description', 'Defect Code', 'Ref Des', 'Defect Quantity',
-      'Solution Confirmed', 'Solution Memo', 'Failure Comment', 'Defect Comment', 'Debug Tech', 'Repair Description', 'Repair Comment'
+      'Solution Confirmed', 'Solution Confirmed By', 'Solution Memo', 'Failure Comment', 'Defect Comment', 'Debug Tech', 'Repair Description', 'Repair Comment'
     ];
 
     const rows = records.map(r => [
@@ -35,6 +35,7 @@ class ExportService {
       ExportService.sanitizeCsvCell(r.refDes),
       parseInt(r.defectQuantity, 10) || 1,
       ExportService.sanitizeCsvCell(r.confirmedFix || 'Pending'),
+      ExportService.sanitizeCsvCell(r.confirmedBy || ''),
       ExportService.sanitizeCsvCell(r.fixComment),
       ExportService.sanitizeCsvCell(r.failureComment),
       ExportService.sanitizeCsvCell(r.defectComment),

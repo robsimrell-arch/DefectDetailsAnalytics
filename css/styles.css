@@ -3661,3 +3661,114 @@ body.pfs-drawer-open .main-workspace {
   color: #475569;
 }
 
+/* ==========================================================
+   MANDATORY PFS AUTH GATE & ATTRIBUTION UI
+   ========================================================== */
+
+body.auth-locked .app-header,
+body.auth-locked .app-container,
+body.auth-locked .pfs-drawer {
+  display: none !important;
+}
+
+.pfs-auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 1000000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.12), transparent 55%),
+              radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.08), transparent 55%),
+              var(--bg-primary);
+}
+
+.pfs-auth-card {
+  width: 100%;
+  max-width: 440px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-highlight);
+  border-radius: 14px;
+  padding: 2rem;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+.pfs-auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  margin-bottom: 1.15rem;
+}
+
+.pfs-auth-logo {
+  height: 36px;
+  width: auto;
+  object-fit: contain;
+}
+
+.pfs-auth-brand-text h1 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.pfs-auth-brand-text p {
+  margin: 2px 0 0 0;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.pfs-auth-site-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.38rem 0.75rem;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: var(--accent-blue);
+  font-size: 0.78rem;
+  font-weight: 600;
+  margin-bottom: 0.85rem;
+}
+
+.pfs-auth-subtitle {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin: 0 0 1.1rem 0;
+}
+
+.pfs-auth-submit-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 0.65rem 1rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  margin-top: 0.4rem;
+}
+
+.table-inline-textarea {
+  min-height: 28px;
+  resize: vertical;
+  white-space: pre-wrap;
+  line-height: 1.3;
+  font-family: inherit;
+}
+
+.confirmed-by-meta {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  margin-top: 3px;
+  line-height: 1.2;
+}
+
+[data-theme="light"] .pfs-auth-card {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
+}
+
+

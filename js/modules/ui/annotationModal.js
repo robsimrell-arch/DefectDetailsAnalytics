@@ -25,13 +25,17 @@ class AnnotationModal {
     return this.mp.highlightText(str, extraQuery);
   }
 
-  formatConfirmedDate(status, timestamp) {
-    if (!status || status === 'Pending' || !timestamp) {
+  formatConfirmedDate(status, timestamp, confirmedBy = '') {
+    if (!status || status === 'Pending' || (!timestamp && !confirmedBy)) {
       return '<span class="confirmed-date-val" style="color: var(--text-muted); font-size: 0.8rem; font-family: \'JetBrains Mono\', monospace;">Confirmed: N/A</span>';
+    }
+    const byLabel = confirmedBy ? `Confirmed by ${this.escapeHtml(confirmedBy)}` : 'Confirmed';
+    if (!timestamp) {
+      return `<span class="confirmed-date-val" style="color: var(--accent-emerald); font-weight: 600; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace;">${byLabel}</span>`;
     }
     const d = new Date(timestamp);
     if (isNaN(d.getTime())) {
-      return `<span class="confirmed-date-val" style="color: var(--text-muted); font-size: 0.8rem; font-family: 'JetBrains Mono', monospace;">Confirmed: ${this.escapeHtml(timestamp)}</span>`;
+      return `<span class="confirmed-date-val" style="color: var(--accent-emerald); font-weight: 600; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace;">${byLabel}: ${this.escapeHtml(timestamp)}</span>`;
     }
     const dateStr = d.toLocaleString([], {
       year: 'numeric',
@@ -40,7 +44,7 @@ class AnnotationModal {
       hour: 'numeric',
       minute: '2-digit'
     });
-    return `<span class="confirmed-date-val" style="color: var(--accent-emerald); font-weight: 600; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace;" title="Solution Confirmed: ${this.escapeHtml(d.toLocaleString())}">Confirmed: ${this.escapeHtml(dateStr)}</span>`;
+    return `<span class="confirmed-date-val" style="color: var(--accent-emerald); font-weight: 600; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace;" title="Solution Confirmed: ${this.escapeHtml(d.toLocaleString())}">${byLabel}: ${this.escapeHtml(dateStr)}</span>`;
   }
 
   renderCommentCardHtml(rec) {
@@ -72,7 +76,7 @@ class AnnotationModal {
               <option value="Possible False Fail" ${fixStatus === 'Possible False Fail' ? 'selected' : ''}>⚠️ Possible False Fail</option>
             </select>
             <span class="solution-confirmed-date-container">
-              ${this.formatConfirmedDate(fixStatus, rec.confirmedAt)}
+              ${this.formatConfirmedDate(fixStatus, rec.confirmedAt, rec.confirmedBy || '')}
             </span>
           </div>
         </div>
@@ -118,7 +122,7 @@ class AnnotationModal {
           <textarea class="fix-comment-textarea" 
                     placeholder="Type solution notes, root cause confirmation, or testing results..."
                     oninput="window.mainPanel.handleEncodedFixCommentInput('${this.safeParam(rec.serialNo)}', '${this.safeParam(rec.faDate)}', '${this.safeParam(rec.refDes)}', '${this.safeParam(rec.defectDescription)}', this.value)"
-                    onchange="window.mainPanel.handleEncodedFixCommentChange('${this.safeParam(rec.serialNo)}', '${this.safeParam(rec.faDate)}', '${this.safeParam(rec.refDes)}', '${this.safeParam(rec.defectDescription)}', this.value)"
+                    onchange="window.mainPanel.handleEncodedFixCommentChange('${this.safeParam(rec.serialNo)}', '${this.safeParam(rec.faDate)}', '${this.safeParam(rec.refDes)}', '${this.safeParam(rec.defectDescription)}', this.value, this)"
           >${this.escapeHtml(fixComment)}</textarea>
         </div>
 
@@ -268,7 +272,7 @@ class AnnotationModal {
     }, 400);
   }
 
-  handleEncodedFixCommentChange(encSerialNo, encFaDate, encRefDes, encDefectDesc, newComment) {
+  handleEncodedFixCommentChange(encSerialNo, encFaDate, encRefDes, encDefectDesc, newComment, inputEl = null) {
     const serialNo = decodeURIComponent(encSerialNo);
     const faDate = decodeURIComponent(encFaDate);
     const refDes = decodeURIComponent(encRefDes || '');
@@ -276,7 +280,7 @@ class AnnotationModal {
     if (this.commentDebounceTimer) {
       clearTimeout(this.commentDebounceTimer);
     }
-    this.handleFixCommentChange(serialNo, faDate, refDes, defectDesc, newComment, false);
+    this.handleFixCommentChange(serialNo, faDate, refDes, defectDesc, newComment, false, inputEl);
   }
 
   handleFixStatusChange(serialNo, faDate, refDes, defectDescription, newStatus, selectEl = null) {
@@ -288,6 +292,7 @@ class AnnotationModal {
     const key2 = `${sn}_${dt}`;
 
     const currentAnn = window.dataStore.annotationsMap[key4] || window.dataStore.annotationsMap[key2] || {};
+    const currentUser = (window.authManager && window.authManager.getUsername) ? window.authManager.getUsername() : '';
     window.dataStore.updateFixAnnotation(serialNo, faDate, newStatus, currentAnn.fixComment || '', refDes, defectDescription);
     this.mp.showToast('⚡ Solution status synced to server backend');
 
@@ -298,13 +303,17 @@ class AnnotationModal {
         const dateContainer = parentContainer.querySelector('.solution-confirmed-date-container');
         if (dateContainer) {
           const nowIso = new Date().toISOString();
-          dateContainer.innerHTML = this.formatConfirmedDate(newStatus, newStatus === 'Pending' ? null : nowIso);
+          dateContainer.innerHTML = this.formatConfirmedDate(
+            newStatus,
+            newStatus === 'Pending' ? null : nowIso,
+            newStatus === 'Pending' ? '' : currentUser
+          );
         }
       }
     }
   }
 
-  handleFixCommentChange(serialNo, faDate, refDes, defectDescription, newComment, isDebounced = false) {
+  async handleFixCommentChange(serialNo, faDate, refDes, defectDescription, newComment, isDebounced = false, inputEl = null) {
     const sn = (serialNo || '').trim();
     const dt = (faDate || '').trim();
     const ref = (refDes || '').trim();
@@ -315,8 +324,11 @@ class AnnotationModal {
     const currentAnn = window.dataStore.annotationsMap[key4] || window.dataStore.annotationsMap[key2] || {};
     if (currentAnn.fixComment === newComment) return;
 
-    window.dataStore.updateFixAnnotation(serialNo, faDate, currentAnn.confirmedFix || 'Pending', newComment, refDes, defectDescription);
-    if (!isDebounced) {
+    const saved = await window.dataStore.updateFixAnnotation(serialNo, faDate, currentAnn.confirmedFix || 'Pending', newComment, refDes, defectDescription);
+    if (!isDebounced && inputEl && document.activeElement !== inputEl && saved && saved.fixComment !== undefined) {
+      inputEl.value = saved.fixComment;
+    }
+    if (!isDebounced && saved) {
       this.mp.showToast('⚡ Solution memo synced to server backend');
     }
   }

@@ -244,7 +244,7 @@ class PfsRouteDrawer {
   }
 
   getDefaultConfig() {
-    const defSite = this.sites.find(s => s.key === this.defaultSiteKey) || this.sites[0];
+    const defSite = this.sites.find(s => s.key === 'huntsville') || this.sites[0];
     return {
       siteKey: defSite.key,
       host: defSite.host,
@@ -255,64 +255,24 @@ class PfsRouteDrawer {
   }
 
   getConfig() {
-    const defaults = this.getDefaultConfig();
-    try {
-      const raw = localStorage.getItem(this.STORAGE_CONFIG_KEY);
-      if (!raw) return defaults;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return defaults;
-      const isCustom = Boolean(parsed.isCustom || parsed.siteKey === '__custom__');
-      return {
-        siteKey: parsed.siteKey || defaults.siteKey,
-        host: (parsed.host || defaults.host).trim(),
-        port: parseInt(parsed.port, 10) || defaults.port,
-        database: (parsed.database || defaults.database).trim(),
-        isCustom
-      };
-    } catch (e) {
-      return defaults;
-    }
+    return this.getDefaultConfig();
   }
 
-  saveConfig(cfg) {
-    try {
-      localStorage.setItem(this.STORAGE_CONFIG_KEY, JSON.stringify({
-        siteKey: cfg.siteKey,
-        host: cfg.host,
-        port: parseInt(cfg.port, 10) || 50000,
-        database: cfg.database,
-        isCustom: Boolean(cfg.isCustom)
-      }));
-    } catch (e) {}
-  }
+  saveConfig() {}
 
   getSessionCreds() {
-    try {
-      const raw = sessionStorage.getItem(this.SESSION_CREDS_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || !parsed.userId || !parsed.password) return null;
-      return parsed;
-    } catch (e) {
-      return null;
+    if (window.authManager && window.authManager.isAuthenticated) {
+      const u = window.authManager.getUser();
+      if (u && u.username) {
+        return { userId: u.username, rawUserId: u.rawUserId || u.username };
+      }
     }
+    return null;
   }
 
-  saveSessionCreds(userId, password) {
-    try {
-      sessionStorage.setItem(this.SESSION_CREDS_KEY, JSON.stringify({
-        userId: String(userId || '').trim(),
-        password: String(password || ''),
-        verifiedAt: new Date().toISOString()
-      }));
-    } catch (e) {}
-  }
+  saveSessionCreds() {}
 
-  clearSessionCreds() {
-    try {
-      sessionStorage.removeItem(this.SESSION_CREDS_KEY);
-    } catch (e) {}
-  }
+  clearSessionCreds() {}
 
   _bindGlobalKeys() {
     if (this._keysBound) return;
@@ -369,12 +329,12 @@ class PfsRouteDrawer {
     if (loginBtn) {
       if (creds && creds.userId) {
         loginBtn.classList.add('connected');
-        loginBtn.title = `Signed in to PFS (${cfg.database} @ ${cfg.host}:${cfg.port}) — Click to switch user or site`;
+        loginBtn.title = `Signed in to Huntsville PFS (${cfg.database}) as ${creds.userId} — Click to switch user or sign out`;
         loginBtn.innerHTML = `<span class="pfs-status-dot connected"></span><span>PFS: ${this.escapeHtml(creds.userId)} &middot; ${this.escapeHtml(cfg.database)}</span>`;
       } else {
         loginBtn.classList.remove('connected');
-        loginBtn.title = `Sign in to TestLink (${cfg.database} @ ${cfg.host}:${cfg.port})`;
-        loginBtn.innerHTML = `<span class="pfs-status-dot"></span><span>PFS Login (${this.escapeHtml(cfg.database)})</span>`;
+        loginBtn.title = `Sign in to Huntsville PFS (${cfg.database})`;
+        loginBtn.innerHTML = `<span class="pfs-status-dot"></span><span>PFS: Not Signed In</span>`;
       }
     }
 
@@ -399,15 +359,6 @@ class PfsRouteDrawer {
     const modal = this.ensureLoginModalExists();
     const cfg = this.getConfig();
     const creds = this.getSessionCreds();
-    const isCustom = Boolean(cfg.isCustom || cfg.siteKey === '__custom__');
-
-    let siteOptionsHtml = '';
-    this.sites.forEach(s => {
-      const selected = (!isCustom && s.key === cfg.siteKey) ? 'selected' : '';
-      const defTag = s.key === this.defaultSiteKey ? ' (Default)' : '';
-      siteOptionsHtml += `<option value="${this.escapeHtml(s.key)}" ${selected}>${this.escapeHtml(s.name)} (${this.escapeHtml(s.database)})${defTag}</option>`;
-    });
-    siteOptionsHtml += `<option value="__custom__" ${isCustom ? 'selected' : ''}>Custom / Simulator (Manual Host &amp; Port)</option>`;
 
     const reasonHtml = reasonMsg
       ? `<div class="pfs-login-notice"><i data-lucide="info" style="width:15px; height:15px; flex-shrink:0;"></i><span>${this.escapeHtml(reasonMsg)}</span></div>`
@@ -417,49 +368,34 @@ class PfsRouteDrawer {
       ? `<button type="button" class="btn pfs-btn-signout" onclick="window.mainPanel.pfsRouteDrawer.signOut()">Sign Out</button>`
       : '';
 
+    const currentSessionBanner = creds
+      ? `<div class="pfs-login-notice" style="justify-content:space-between;">
+           <span>Signed in to <strong>Huntsville (${this.escapeHtml(cfg.database)})</strong> as <strong>${this.escapeHtml(creds.userId)}</strong></span>
+         </div>`
+      : '';
+
     modal.innerHTML = `
       <div class="lightbox-container pfs-login-dialog" onclick="event.stopPropagation()">
         <span class="lightbox-close" onclick="window.mainPanel.closePfsLoginModal()">&times;</span>
         <form id="pfs-login-form" onsubmit="window.mainPanel.pfsRouteDrawer.submitLogin(event)" style="padding: 1.5rem;">
           <div style="display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.75rem;">
             <i data-lucide="shield-check" style="width: 22px; height: 22px; color: var(--accent-blue);"></i>
-            <h2 style="font-size: 1.15rem; font-weight: 700; margin: 0;">PFS / TestLink Connection &amp; Login</h2>
+            <h2 style="font-size: 1.15rem; font-weight: 700; margin: 0;">PFS Session &amp; Switch User</h2>
           </div>
 
           <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 1rem;">
-            Sign in with your PFS operator credentials to query live route status, step history, and PfsQuery eligibility over TLS 1.2 (port 50000).
+            Authenticated against <strong>Huntsville (${this.escapeHtml(cfg.database)})</strong>. Solution comments and confirmations are recorded under your active PFS username.
           </p>
 
+          ${currentSessionBanner}
           ${reasonHtml}
 
           <div id="pfs-login-error" class="pfs-login-error" style="display: none;"></div>
 
-          <div class="pfs-form-group">
-            <label for="pfs-site-select">Benchmark Site / TestLink Server</label>
-            <select id="pfs-site-select" class="select-field pfs-input" onchange="window.mainPanel.pfsRouteDrawer.handleSiteChange(this.value)">
-              ${siteOptionsHtml}
-            </select>
-          </div>
-
-          <div class="pfs-form-grid">
-            <div class="pfs-form-group" style="flex: 2;">
-              <label for="pfs-host-input">Server Hostname / IP</label>
-              <input type="text" id="pfs-host-input" class="input-field pfs-input mono" value="${this.escapeHtml(cfg.host)}" ${isCustom ? '' : 'readonly'} required />
-            </div>
-            <div class="pfs-form-group" style="flex: 0.8; min-width: 90px;">
-              <label for="pfs-port-input">Port</label>
-              <input type="number" id="pfs-port-input" class="input-field pfs-input mono" value="${this.escapeHtml(cfg.port)}" min="1" max="65535" ${isCustom ? '' : 'readonly'} required />
-            </div>
-            <div class="pfs-form-group" style="flex: 1.1; min-width: 110px;">
-              <label for="pfs-database-input">Database</label>
-              <input type="text" id="pfs-database-input" class="input-field pfs-input mono" value="${this.escapeHtml(cfg.database)}" ${isCustom ? '' : 'readonly'} required />
-            </div>
-          </div>
-
           <div class="pfs-form-grid">
             <div class="pfs-form-group" style="flex: 1;">
               <label for="pfs-user-input">PFS User ID</label>
-              <input type="text" id="pfs-user-input" class="input-field pfs-input" autocomplete="username" value="${this.escapeHtml(creds ? creds.userId : '')}" placeholder="PFS4 login (e.g. jdoe or BEI\\jdoe)" required />
+              <input type="text" id="pfs-user-input" class="input-field pfs-input" autocomplete="username" value="${this.escapeHtml(creds ? (creds.rawUserId || creds.userId) : '')}" placeholder="PFS4 login (e.g. jdoe or BEI\\jdoe)" required />
             </div>
             <div class="pfs-form-group" style="flex: 1;">
               <label for="pfs-password-input">PFS Password</label>
@@ -469,7 +405,7 @@ class PfsRouteDrawer {
 
           <div class="pfs-session-security-note">
             <i data-lucide="lock" style="width: 13px; height: 13px; flex-shrink: 0;"></i>
-            <span>Credentials are validated via <code>PfsVerifyUserInput</code> and kept strictly in browser <code>sessionStorage</code> (cleared when the browser closes).</span>
+            <span>Validated via <code>PfsVerifyUserInput</code> on Huntsville (<code>${this.escapeHtml(cfg.database)}</code>). Passwords are never saved in browser storage.</span>
           </div>
 
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; border-top: 1px solid var(--border-color); padding-top: 1rem; margin-top: 1rem;">
@@ -477,7 +413,7 @@ class PfsRouteDrawer {
             <div style="display: flex; gap: 0.65rem;">
               <button type="button" class="btn" onclick="window.mainPanel.closePfsLoginModal()">Cancel</button>
               <button type="submit" id="pfs-login-submit-btn" class="btn btn-primary">
-                <i data-lucide="log-in"></i> Connect &amp; Verify
+                <i data-lucide="log-in"></i> Switch User &amp; Verify
               </button>
             </div>
           </div>
@@ -603,20 +539,11 @@ class PfsRouteDrawer {
   async submitLogin(event) {
     if (event) event.preventDefault();
 
-    const siteEl = document.getElementById('pfs-site-select');
-    const hostEl = document.getElementById('pfs-host-input');
-    const portEl = document.getElementById('pfs-port-input');
-    const dbEl = document.getElementById('pfs-database-input');
     const userEl = document.getElementById('pfs-user-input');
     const passEl = document.getElementById('pfs-password-input');
     const errEl = document.getElementById('pfs-login-error');
     const submitBtn = document.getElementById('pfs-login-submit-btn');
 
-    const siteKey = siteEl ? siteEl.value : this.defaultSiteKey;
-    const isCustom = siteKey === '__custom__';
-    const host = hostEl ? hostEl.value.trim() : '';
-    const port = portEl ? (parseInt(portEl.value, 10) || 50000) : 50000;
-    const database = dbEl ? dbEl.value.trim() : '';
     const userId = userEl ? userEl.value.trim() : '';
     const password = passEl ? passEl.value : '';
 
@@ -627,19 +554,15 @@ class PfsRouteDrawer {
       }
     };
 
-    if (!host || !database || !userId || !password) {
-      showErr('Please fill in Host, Database, User ID, and Password.');
-      return;
-    }
-    if (port < 1 || port > 65535) {
-      showErr('Port must be between 1 and 65535.');
+    if (!userId || !password) {
+      showErr('Please fill in User ID and Password.');
       return;
     }
 
     if (errEl) errEl.style.display = 'none';
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.innerHTML = '<span>Verifying with TestLink (may take ~25s)...</span>';
+      submitBtn.innerHTML = '<span>Verifying with Huntsville PFS...</span>';
     }
 
     let resolvedBaseUrl = null;
@@ -650,10 +573,11 @@ class PfsRouteDrawer {
         return;
       }
 
-      const res = await fetch(`${resolvedBaseUrl}/api/pfs/verify`, {
+      const prevToken = window.authManager ? window.authManager.getToken() : '';
+      const res = await fetch(`${resolvedBaseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host, port, database, userId, password })
+        body: JSON.stringify({ userId, password })
       });
 
       const { data } = await this._parseJsonResponse(res);
@@ -666,20 +590,34 @@ class PfsRouteDrawer {
         return;
       }
 
-      if (!res.ok || !data.ok) {
+      if (!res.ok || !data.ok || !data.token || !data.user) {
         showErr(data.message || data.error || 'PFS authentication failed.');
+        if (passEl) {
+          passEl.value = '';
+          passEl.focus();
+        }
         return;
       }
 
-      this.saveConfig({ siteKey, host, port, database, isCustom });
-      this.saveSessionCreds(userId, password);
+      if (passEl) passEl.value = '';
+      if (prevToken && prevToken !== data.token) {
+        fetch(`${resolvedBaseUrl}/api/auth/logout`, {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${prevToken}` }
+        }).catch(() => {});
+      }
+
+      if (window.authManager) {
+        window.authManager.setSession(data.token, data.user);
+      }
+      this.cache.clear();
       this.updateHeaderBadge();
 
       const modal = document.getElementById('pfs-login-modal');
       if (modal) modal.style.display = 'none';
 
       if (this.mp && typeof this.mp.showToast === 'function') {
-        this.mp.showToast(`⚡ PFS verified (${database}) as ${userId}`);
+        this.mp.showToast(`⚡ Switched PFS user to ${data.user.username} (${data.user.database || 'PFSHSP4'})`);
       }
 
       const queued = this.pendingAction;
@@ -698,26 +636,19 @@ class PfsRouteDrawer {
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.innerHTML = `<i data-lucide="log-in"></i> Connect &amp; Verify`;
+        submitBtn.innerHTML = `<i data-lucide="log-in"></i> Switch User &amp; Verify`;
         if (window.lucide) window.lucide.createIcons({ el: submitBtn });
       }
     }
   }
 
   signOut() {
-    this.clearSessionCreds();
     this.cache.clear();
     this.pendingAction = null;
-    this.updateHeaderBadge();
-
     const modal = document.getElementById('pfs-login-modal');
     if (modal) modal.style.display = 'none';
-
-    if (this.mp && typeof this.mp.showToast === 'function') {
-      this.mp.showToast('Signed out of PFS session');
-    }
-    if (this.isOpen) {
-      this.render();
+    if (window.authManager) {
+      window.authManager.logout('You signed out of PFS.');
     }
   }
 
@@ -880,21 +811,22 @@ class PfsRouteDrawer {
         return;
       }
 
-      const res = await fetch(`${baseUrl}/api/pfs/sn-route`, {
+      const fetchFn = window.authManager ? window.authManager.authFetch.bind(window.authManager) : fetch;
+      const res = await fetchFn(`${baseUrl}/api/pfs/sn-route`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          host: cfg.host,
-          port: cfg.port,
-          database: cfg.database,
-          userId: creds.userId,
-          password: creds.password,
           serialNumber: sn,
           itemNumber: String(itemNumber || '').trim(),
           productionOrder: poClean,
           forceFresh: Boolean(forceFresh)
         })
       });
+
+      if (res.status === 401) {
+        this.isLoading = false;
+        return;
+      }
 
       const { data } = await this._parseJsonResponse(res);
       if (seq !== this.requestSeq) return;
@@ -908,12 +840,13 @@ class PfsRouteDrawer {
       }
 
       if (data && data.authError) {
-        this.clearSessionCreds();
-        this.updateHeaderBadge();
         this.isLoading = false;
         this.pendingAction = () => this.lookupSerialNumber(sn, itemNumber, poClean, forceFresh);
-        this.openLoginModal(data.error || 'PFS authentication failed. Please re-enter credentials.');
-        this.render();
+        if (window.authManager) {
+          window.authManager.handleUnauthorized(data.error || 'PFS authentication failed. Please sign in again.');
+        } else {
+          this.openLoginModal(data.error || 'PFS authentication failed. Please re-enter credentials.');
+        }
         return;
       }
 
@@ -1104,7 +1037,7 @@ class PfsRouteDrawer {
     const existingMemo = (currentAnn.fixComment || '').trim();
     const updatedMemo = existingMemo ? `${existingMemo}\n${summaryText}` : summaryText;
 
-    await window.dataStore.updateFixAnnotation(
+    const savedAnn = await window.dataStore.updateFixAnnotation(
       ctx.serialNo,
       ctx.faDate,
       currentAnn.confirmedFix || 'Pending',
@@ -1117,7 +1050,7 @@ class PfsRouteDrawer {
     const modal = document.getElementById('record-comments-modal');
     if (modal && modal.style.display === 'flex') {
       const ta = modal.querySelector('.fix-comment-textarea');
-      if (ta) ta.value = updatedMemo;
+      if (ta) ta.value = (savedAnn && savedAnn.fixComment !== undefined) ? savedAnn.fixComment : updatedMemo;
     }
 
     if (this.mp && typeof this.mp.showToast === 'function') {
@@ -1534,7 +1467,7 @@ class PfsRouteDrawer {
             ${this.escapeHtml(data.error || 'No Production Order or route history matched this serial number.')}
           </div>
           <div style="display:flex; gap:0.5rem; margin-top:0.75rem;">
-            <button type="button" class="btn btn-sm" onclick="window.mainPanel.openPfsLoginModal()">Switch Site / DB</button>
+            <button type="button" class="btn btn-sm" onclick="window.mainPanel.openPfsLoginModal()">Switch User</button>
             <button type="button" class="btn btn-sm btn-primary" onclick="window.mainPanel.pfsRouteDrawer.refreshCurrent()">Retry Live</button>
           </div>
         </div>
@@ -1670,7 +1603,7 @@ class PfsRouteDrawer {
             </div>
           </div>
           <div class="pfs-drawer-actions">
-            <button type="button" class="icon-btn" onclick="window.mainPanel.openPfsLoginModal()" title="PFS Login &amp; Site Settings">&#9881;</button>
+            <button type="button" class="icon-btn" onclick="window.mainPanel.openPfsLoginModal()" title="PFS Session &amp; Account">&#9881;</button>
             <button type="button" class="icon-btn" onclick="window.mainPanel.pfsRouteDrawer.refreshCurrent()" title="Refresh Live from PFS (Bypass Cache)" ${!(this.currentData || this.loadingSerial) ? 'disabled' : ''}>&#8635;</button>
             <button type="button" class="icon-btn" onclick="window.mainPanel.closePfsDrawer()" title="Close Drawer (ESC)">&times;</button>
           </div>

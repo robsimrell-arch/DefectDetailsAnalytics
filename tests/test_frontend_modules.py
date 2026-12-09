@@ -9,6 +9,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 class TestFrontendModules(unittest.TestCase):
     EXPECTED_MODULES = [
+        'js/modules/auth/authManager.js',
         'js/modules/storage/indexedDbManager.js',
         'js/modules/sync/syncEngine.js',
         'js/modules/data/hierarchyBuilder.js',

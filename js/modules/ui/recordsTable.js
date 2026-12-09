@@ -287,7 +287,8 @@ class RecordsTable {
         (r.defectDescription || '').toLowerCase().includes(q) ||
         (r.refDes || '').toLowerCase().includes(q) ||
         (r.debugTech || '').toLowerCase().includes(q) ||
-        (r.repairComment || '').toLowerCase().includes(q)
+        (r.repairComment || '').toLowerCase().includes(q) ||
+        (r.confirmedBy || '').toLowerCase().includes(q)
       );
     }
 
@@ -348,13 +349,14 @@ class RecordsTable {
               <option value="False Fail" ${fixStatus === 'False Fail' ? 'selected' : ''}>False Fail</option>
               <option value="Possible False Fail" ${fixStatus === 'Possible False Fail' ? 'selected' : ''}>Possible False Fail</option>
             </select>
+            ${(fixStatus !== 'Pending' && r.confirmedBy) ? `<div class="confirmed-by-meta" title="Confirmed by ${this.escapeHtml(r.confirmedBy)}${r.confirmedAt ? ` on ${this.escapeHtml(r.confirmedAt)}` : ''}">by ${this.escapeHtml(r.confirmedBy)}</div>` : ''}
           </td>
 
-          <td style="max-width: 200px;" onclick="event.stopPropagation()">
-            <input type="text" class="table-inline-input" value="${this.escapeHtml(fixComment)}" 
-                   placeholder="Add solution memo..." 
-                   oninput="window.mainPanel.handleEncodedFixCommentInput('${this.safeParam(r.serialNo)}', '${this.safeParam(r.faDate)}', '${this.safeParam(r.refDes)}', '${this.safeParam(r.defectDescription)}', this.value)"
-                   onchange="window.mainPanel.handleEncodedFixCommentChange('${this.safeParam(r.serialNo)}', '${this.safeParam(r.faDate)}', '${this.safeParam(r.refDes)}', '${this.safeParam(r.defectDescription)}', this.value)" />
+          <td style="max-width: 220px;" onclick="event.stopPropagation()">
+            <textarea rows="1" class="table-inline-input table-inline-textarea"
+                      placeholder="Add solution memo..."
+                      oninput="window.mainPanel.handleEncodedFixCommentInput('${this.safeParam(r.serialNo)}', '${this.safeParam(r.faDate)}', '${this.safeParam(r.refDes)}', '${this.safeParam(r.defectDescription)}', this.value)"
+                      onchange="window.mainPanel.handleEncodedFixCommentChange('${this.safeParam(r.serialNo)}', '${this.safeParam(r.faDate)}', '${this.safeParam(r.refDes)}', '${this.safeParam(r.defectDescription)}', this.value, this)">${this.escapeHtml(fixComment)}</textarea>
           </td>
 
           <td style="max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-amber);" title="${this.escapeHtml(r.failureComment)}">${this.highlightText(r.failureComment || '-')}</td>

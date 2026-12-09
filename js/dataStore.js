@@ -41,10 +41,36 @@ class DataStore {
       ? new window.DefectApp.SyncEngine(this)
       : new SyncEngine(this);
 
-    // Initialize annotations
-    this.initInitialAnnotations();
+    // Defer annotations & dataset loading until AuthManager confirms PFS login
     this.updateSyncBadgeOnly();
+  }
+
+  startAuthenticatedSession() {
+    if (!window.authManager || !window.authManager.isAuthenticated) return;
+    this.initInitialAnnotations();
     this.loadInitialDatasetAsync();
+    this.startAutoSync(5000);
+  }
+
+  resetForLogout() {
+    if (this.syncEngine) {
+      this.syncEngine.stopAutoSync();
+      this.syncEngine.isSyncing = false;
+      this.syncEngine.syncStatus = 'connecting';
+    }
+    this._datasetLoadPromise = null;
+    this._isLoadingDataset = false;
+    this.lastDatasetFingerprint = '';
+    this.rawRecords = [];
+    this.treeData = [];
+    this.annotationsMap = {};
+    this.selectedKeys.clear();
+    this.maximalSelectedNodes = [];
+    if (this.treeNodeMap) this.treeNodeMap.clear();
+    this.lastSelectedKey = null;
+    this.updateSyncBadgeOnly();
+    const loader = document.getElementById('app-startup-loader');
+    if (loader) loader.classList.add('hidden');
   }
 
   // Sync status getters & setters delegating to SyncEngine
@@ -66,10 +92,15 @@ class DataStore {
   async _setIDBCache(records, updatedAt) { return this.idbManager.setCache(records, updatedAt, 'latest_records'); }
 
   async loadInitialDatasetAsync() {
+    if (!window.authManager || !window.authManager.isAuthenticated) {
+      return null;
+    }
     if (this._datasetLoadPromise) return this._datasetLoadPromise;
 
     this._datasetLoadPromise = (async () => {
       this._isLoadingDataset = true;
+      const loader = document.getElementById('app-startup-loader');
+      if (loader) loader.classList.remove('hidden');
       try {
         const statusEl = document.getElementById('loader-status-text');
         const progressContainer = document.getElementById('loader-progress-bar');
@@ -131,7 +162,6 @@ class DataStore {
                 this.lastSyncTime = new Date();
                 this.syncStatus = 'connected';
                 this.updateSyncBadgeOnly();
-                const loader = document.getElementById('app-startup-loader');
                 if (loader) loader.classList.add('hidden');
                 loadedFromCache = true;
                 if (serverOnline && serverMtime && cachedUpdatedAt === serverMtime) {
@@ -147,7 +177,11 @@ class DataStore {
         if (window.location.protocol !== 'file:' && needsFullFetch) {
           try {
             updateProgress('Connecting to data engine...', 20);
-            const res = await fetch('/api/dataset');
+            const res = await window.authManager.authFetch('/api/dataset');
+            if (res.status === 401) {
+              if (loader) loader.classList.add('hidden');
+              return;
+            }
             if (res.ok) {
               updateProgress('Downloading & parsing defect records...', 60);
               let data = await res.json();
@@ -163,7 +197,6 @@ class DataStore {
                 this.updateSyncBadgeOnly();
                 this.setRecords(data, 'DefectDetails.xls', true);
                 data = null;
-                const loader = document.getElementById('app-startup-loader');
                 if (loader) loader.classList.add('hidden');
                 return;
               }
@@ -181,6 +214,7 @@ class DataStore {
         }
       } finally {
         this._isLoadingDataset = false;
+        if (loader) loader.classList.add('hidden');
       }
     })();
 
@@ -396,13 +430,25 @@ class DataStore {
 
       const newFix = bestAnn ? (bestAnn.confirmedFix || 'Pending') : 'Pending';
       const newComment = bestAnn ? (bestAnn.fixComment || '') : '';
-      const newConfirmedAt = bestAnn ? (bestAnn.updatedAt || bestAnn.confirmedAt || null) : null;
+      const newConfirmedBy = (bestAnn && newFix !== 'Pending') ? (bestAnn.confirmedBy || '') : '';
+      const newConfirmedAt = (bestAnn && newFix !== 'Pending') ? (bestAnn.confirmedAt || bestAnn.updatedAt || null) : null;
+      const newUpdatedBy = bestAnn ? (bestAnn.updatedBy || '') : '';
+      const newUpdatedAt = bestAnn ? (bestAnn.updatedAt || null) : null;
       const newConfirmedTimestamp = newConfirmedAt ? this.parseDate(newConfirmedAt) : 0;
 
-      if (rec.confirmedFix !== newFix || rec.fixComment !== newComment || rec.confirmedAt !== newConfirmedAt) {
+      if (
+        rec.confirmedFix !== newFix ||
+        rec.fixComment !== newComment ||
+        rec.confirmedBy !== newConfirmedBy ||
+        rec.confirmedAt !== newConfirmedAt ||
+        rec.updatedBy !== newUpdatedBy
+      ) {
         rec.confirmedFix = newFix;
         rec.fixComment = newComment;
+        rec.confirmedBy = newConfirmedBy;
         rec.confirmedAt = newConfirmedAt;
+        rec.updatedBy = newUpdatedBy;
+        rec.updatedAt = newUpdatedAt;
         rec._confirmedTimestamp = newConfirmedTimestamp;
         rec._searchStr = this.buildSearchStr(rec);
         changedCount++;
@@ -413,6 +459,16 @@ class DataStore {
   }
 
   async updateFixAnnotation(serialNo, faDate, confirmedFix, fixComment, refDes = '', defectDescription = '') {
+    const currentUser = (window.authManager && window.authManager.isAuthenticated)
+      ? window.authManager.getUsername()
+      : '';
+    if (!currentUser) {
+      if (window.authManager) {
+        window.authManager.showLoginGate('Please sign in with PFS to save solution comments or statuses.');
+      }
+      return null;
+    }
+
     const sn = (serialNo || '').trim();
     const dt = (faDate || '').trim();
     const ref = (refDes || '').trim();
@@ -421,19 +477,43 @@ class DataStore {
     const nowIso = new Date().toISOString();
     const key4 = `${sn}_${dt}_${ref}_${desc}`;
     const key2 = `${sn}_${dt}`;
+    const existing = this.annotationsMap[key4] || this.annotationsMap[key2] || {};
 
-    const payload = {
+    const prevFix = existing.confirmedFix || 'Pending';
+    const nextFix = confirmedFix || 'Pending';
+    let confirmedBy = '';
+    let confirmedAt = null;
+    if (nextFix !== 'Pending') {
+      if (nextFix !== prevFix || !existing.confirmedBy) {
+        confirmedBy = currentUser;
+        confirmedAt = nowIso;
+      } else {
+        confirmedBy = existing.confirmedBy || '';
+        confirmedAt = existing.confirmedAt || existing.updatedAt || nowIso;
+      }
+    }
+
+    const rawIncomingComment = fixComment || '';
+    const stampedComment = (window.DefectApp && window.DefectApp.AuthManager)
+      ? window.DefectApp.AuthManager.stampSolutionComment(existing.fixComment || '', rawIncomingComment, currentUser)
+      : rawIncomingComment.trim();
+
+    let payload = {
       key: key4,
+      aliasKey: (key2 && key2 !== key4) ? key2 : undefined,
       serialNo: sn,
       faDate: dt,
       refDes: ref,
       defectDescription: desc,
-      confirmedFix: confirmedFix || 'Pending',
-      fixComment: (fixComment || '').trim(),
+      confirmedFix: nextFix,
+      confirmedBy: confirmedBy,
+      confirmedAt: confirmedAt,
+      fixComment: stampedComment,
+      updatedBy: currentUser,
       updatedAt: nowIso
     };
 
-    this.annotationsMap[key4] = payload;
+    this.annotationsMap[key4] = { ...payload };
     if (key2 && key2 !== key4) {
       this.annotationsMap[key2] = {
         ...payload,
@@ -451,25 +531,40 @@ class DataStore {
     } catch (e) {}
 
     let sentSuccess = false;
+    let authoritativeEntry = payload;
     const baseUrl = await this.getActiveServerUrl();
 
     if (baseUrl) {
       try {
-        const res1 = await fetch(`${baseUrl}/api/annotations`, {
+        const serverRequestBody = {
+          key: key4,
+          aliasKey: (key2 && key2 !== key4) ? key2 : undefined,
+          serialNo: sn,
+          faDate: dt,
+          refDes: ref,
+          defectDescription: desc,
+          confirmedFix: nextFix,
+          fixComment: rawIncomingComment
+        };
+        const res1 = await window.authManager.authFetch(`${baseUrl}/api/annotations`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(serverRequestBody)
         });
-        if (key2 && key2 !== key4) {
-          const payload2 = { ...payload, key: key2 };
-          await fetch(`${baseUrl}/api/annotations`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload2)
-          });
-        }
         if (res1.ok) {
           sentSuccess = true;
+          const respJson = await res1.json().catch(() => null);
+          if (respJson && respJson.annotation && typeof respJson.annotation === 'object') {
+            authoritativeEntry = respJson.annotation;
+            this.annotationsMap[key4] = authoritativeEntry;
+            if (key2 && key2 !== key4) {
+              this.annotationsMap[key2] = { ...authoritativeEntry, key: key2 };
+            }
+            this.applyAnnotationsToRecords();
+            try {
+              localStorage.setItem('DEFECT_APP_FIX_ANNOTATIONS', JSON.stringify(this.annotationsMap));
+            } catch (eSave) {}
+          }
           this.lastSyncTime = new Date();
           this.syncStatus = 'connected';
           this.updateSyncBadgeOnly();
@@ -485,6 +580,7 @@ class DataStore {
 
     this.buildTree();
     this.notify(true);
+    return authoritativeEntry;
   }
 
   setFixFilter(filter) {
@@ -823,7 +919,7 @@ class DataStore {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 300000);
 
-      const res = await fetch(`${baseUrl}/api/dataset`, {
+      const res = await window.authManager.authFetch(`${baseUrl}/api/dataset`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(this.rawRecords),
@@ -879,7 +975,7 @@ class DataStore {
       for (const key of Object.keys(this.annotationsMap)) {
         const item = this.annotationsMap[key];
         try {
-          await fetch(`${baseUrl}/api/annotations`, {
+          await window.authManager.authFetch(`${baseUrl}/api/annotations`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ key, ...item })
@@ -1187,10 +1283,3 @@ class DataStore {
 }
 
 window.dataStore = new DataStore();
-
-(function() {
-  var initialSource = window.SHARED_DEFECT_DATA || window.INITIAL_DEFECT_DATA;
-  if (initialSource && Array.isArray(initialSource) && initialSource.length > 0) {
-    window.dataStore.setRecords(initialSource, 'DefectDetails.xls', true);
-  }
-})();

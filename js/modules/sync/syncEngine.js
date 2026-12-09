@@ -110,7 +110,7 @@ class SyncEngine {
         reject(new Error('Timeout'));
       }, 1200);
 
-      fetch(`${url}/api/annotations`, { signal: controller.signal, cache: 'no-store' })
+      fetch(`${url}/api/status`, { signal: controller.signal, cache: 'no-store' })
         .then(res => {
           clearTimeout(timeoutId);
           if (res.ok) resolve(url);
@@ -147,6 +147,7 @@ class SyncEngine {
   }
 
   async loadServerAnnotations() {
+    if (!window.authManager || !window.authManager.isAuthenticated) return;
     if (this.isSyncing) return;
     this.isSyncing = true;
 
@@ -175,11 +176,15 @@ class SyncEngine {
             }
           } catch (eStatus) {}
 
-          const resAnn = await fetch(`${baseUrl}/api/annotations?t=` + Date.now(), { cache: 'no-store' });
+          const resAnn = await window.authManager.authFetch(`${baseUrl}/api/annotations?t=` + Date.now(), { cache: 'no-store' });
+          if (resAnn.status === 401) {
+            return;
+          }
           if (resAnn.ok) {
             const dataAnn = await resAnn.json();
             if (dataAnn && typeof dataAnn === 'object') {
               let hasChange = false;
+              const getMillis = (isoStr) => (isoStr ? new Date(isoStr).getTime() : 0);
               for (const [k, v] of Object.entries(dataAnn)) {
                 if (!v || typeof v !== 'object') continue;
                 const old = this.ds.annotationsMap[k];
@@ -187,19 +192,42 @@ class SyncEngine {
                   this.ds.annotationsMap[k] = v;
                   hasChange = true;
                 } else {
-                  const newFix = v.confirmedFix;
-                  const oldFix = old.confirmedFix;
-                  if (newFix && newFix !== oldFix) {
-                    old.confirmedFix = newFix;
+                  const tRemote = getMillis(v.updatedAt);
+                  const tLocal = getMillis(old.updatedAt);
+                  if (tRemote > tLocal) {
+                    this.ds.annotationsMap[k] = v;
                     hasChange = true;
-                  }
-                  if (v.fixComment !== undefined && v.fixComment !== old.fixComment) {
-                    old.fixComment = v.fixComment;
-                    hasChange = true;
-                  }
-                  if (v.solutionMemo !== undefined && v.solutionMemo !== old.solutionMemo) {
-                    old.solutionMemo = v.solutionMemo;
-                    hasChange = true;
+                  } else {
+                    const newFix = v.confirmedFix;
+                    const oldFix = old.confirmedFix;
+                    if (newFix && newFix !== oldFix) {
+                      old.confirmedFix = newFix;
+                      hasChange = true;
+                    }
+                    if (v.fixComment !== undefined && v.fixComment !== old.fixComment) {
+                      old.fixComment = v.fixComment;
+                      hasChange = true;
+                    }
+                    if (v.solutionMemo !== undefined && v.solutionMemo !== old.solutionMemo) {
+                      old.solutionMemo = v.solutionMemo;
+                      hasChange = true;
+                    }
+                    if (v.confirmedBy !== undefined && v.confirmedBy !== old.confirmedBy) {
+                      old.confirmedBy = v.confirmedBy;
+                      hasChange = true;
+                    }
+                    if (v.confirmedAt !== undefined && v.confirmedAt !== old.confirmedAt) {
+                      old.confirmedAt = v.confirmedAt;
+                      hasChange = true;
+                    }
+                    if (v.updatedBy !== undefined && v.updatedBy !== old.updatedBy) {
+                      old.updatedBy = v.updatedBy;
+                      hasChange = true;
+                    }
+                    if (v.updatedAt !== undefined && v.updatedAt !== old.updatedAt) {
+                      old.updatedAt = v.updatedAt;
+                      hasChange = true;
+                    }
                   }
                 }
               }
@@ -226,7 +254,10 @@ class SyncEngine {
           if (shouldFetchDataset) {
             this.ds._isLoadingDataset = true;
             try {
-              const resDs = await fetch(`${baseUrl}/api/dataset?t=` + Date.now(), { cache: 'no-store' });
+              const resDs = await window.authManager.authFetch(`${baseUrl}/api/dataset?t=` + Date.now(), { cache: 'no-store' });
+              if (resDs.status === 401) {
+                return;
+              }
               if (resDs.ok) {
                 const remoteRecords = await resDs.json();
                 if (Array.isArray(remoteRecords) && remoteRecords.length > 0) {
@@ -438,16 +469,20 @@ class SyncEngine {
 
   async flushOfflineOutbox(baseUrl) {
     if (!baseUrl || this.offlineOutbox.length === 0) return;
+    if (!window.authManager || !window.authManager.isAuthenticated) return;
     const itemsToFlush = [...this.offlineOutbox];
     let flushedCount = 0;
 
     for (const item of itemsToFlush) {
       try {
-        const res = await fetch(`${baseUrl}/api/annotations`, {
+        const res = await window.authManager.authFetch(`${baseUrl}/api/annotations`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(item)
         });
+        if (res.status === 401) {
+          break;
+        }
         if (res.ok) {
           flushedCount++;
         }

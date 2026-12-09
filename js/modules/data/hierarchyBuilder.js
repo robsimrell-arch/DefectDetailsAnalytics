@@ -62,7 +62,7 @@ class HierarchyBuilder {
     } else if (rec.confirmedFix === 'Possible False Fail') {
       fixTerms = 'possible false fail fix';
     }
-    return `${rec.customer} ${rec.parentPartNo} ${rec.processRecorded} ${rec.defectDescription} ${rec.refDes} ${rec.serialNo} ${rec.defectComment} ${rec.failureComment} ${rec.failureDescription} ${rec.repairComment} ${rec.repairDescription} ${rec.fixComment} ${rec.whoFailed} ${rec.debugTech} ${rec.repairTech} ${rec.failureCode} ${rec.defectCode} ${rec.repairCode} ${fixTerms}`.toLowerCase();
+    return `${rec.customer} ${rec.parentPartNo} ${rec.processRecorded} ${rec.defectDescription} ${rec.refDes} ${rec.serialNo} ${rec.defectComment} ${rec.failureComment} ${rec.failureDescription} ${rec.repairComment} ${rec.repairDescription} ${rec.fixComment} ${rec.confirmedBy || ''} ${rec.whoFailed} ${rec.debugTech} ${rec.repairTech} ${rec.failureCode} ${rec.defectCode} ${rec.repairCode} ${fixTerms}`.toLowerCase();
   }
 
   static getField(r, ...aliases) {
@@ -98,6 +98,8 @@ class HierarchyBuilder {
       if (!r.refDes) r.refDes = '[Unassigned Ref Des]';
       if (!r.confirmedFix) r.confirmedFix = 'Pending';
       if (r.fixComment === undefined || r.fixComment === null) r.fixComment = '';
+      if (r.confirmedBy === undefined || r.confirmedBy === null) r.confirmedBy = '';
+      if (r.updatedBy === undefined || r.updatedBy === null) r.updatedBy = '';
       if (r._confirmedTimestamp === undefined) {
         r._confirmedTimestamp = r.confirmedAt ? HierarchyBuilder.parseDate(r.confirmedAt) : 0;
       }
@@ -158,6 +160,8 @@ class HierarchyBuilder {
       repairTech: HierarchyBuilder.getField(r, 'repairTech', 'Repair Tech'),
       repairComment: repairComment,
       confirmedFix: r.confirmedFix || 'Pending',
+      confirmedBy: r.confirmedBy || '',
+      updatedBy: r.updatedBy || '',
       fixComment: r.fixComment || '',
       confirmedAt: r.confirmedAt || r.updatedAt || null
     };

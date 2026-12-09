@@ -12,13 +12,27 @@ function initApp() {
 
   console.log('[APP] dataStore exists, rawRecords=' + window.dataStore.rawRecords.length);
 
-  // 1. Ensure dataset is loading through dataStore (handles IndexedDB cache + fast gzip fetch)
-  if (window.dataStore && typeof window.dataStore.loadInitialDatasetAsync === 'function') {
-    window.dataStore.loadInitialDatasetAsync();
-  }
+  // Apply saved theme early so the PFS login gate matches user preference
+  try {
+    var savedTheme = localStorage.getItem('DEFECT_APP_THEME');
+    if (savedTheme === 'light' || savedTheme === 'dark') {
+      document.documentElement.setAttribute('data-theme', savedTheme);
+    }
+  } catch (eTheme) {}
 
-  // 2. Start automatic background sync (polling for shared fixes and shared dataset updates)
-  window.dataStore.startAutoSync(5000);
+  // Enforce mandatory PFS login gate before loading dataset or starting auto-sync
+  if (window.authManager && typeof window.authManager.bootstrap === 'function') {
+    window.authManager.bootstrap({
+      onAuthenticated: function() {
+        if (window.dataStore && typeof window.dataStore.startAuthenticatedSession === 'function') {
+          window.dataStore.startAuthenticatedSession();
+        }
+        if (window.mainPanel && window.mainPanel.pfsRouteDrawer) {
+          window.mainPanel.pfsRouteDrawer.updateHeaderBadge();
+        }
+      }
+    });
+  }
 
   // Setup Date Range Selection Listeners
   var datePresetSelect = document.getElementById('tree-date-preset');
@@ -95,13 +109,6 @@ function initApp() {
   }
 
   // Setup Theme Toggle with localStorage persistence
-  try {
-    var savedTheme = localStorage.getItem('DEFECT_APP_THEME');
-    if (savedTheme === 'light' || savedTheme === 'dark') {
-      document.documentElement.setAttribute('data-theme', savedTheme);
-    }
-  } catch (eTheme) {}
-
   var themeToggleBtn = document.getElementById('theme-toggle-btn');
   if (themeToggleBtn) {
     themeToggleBtn.addEventListener('click', function() {
