@@ -25,7 +25,7 @@ AUTH_PFS_DATABASE = _HUNTSVILLE_SITE["database"]
 AUTH_PFS_HOST = _HUNTSVILLE_SITE["host"]
 AUTH_PFS_PORT = int(_HUNTSVILLE_SITE.get("port") or DEFAULT_PFS_PORT)
 
-_COMMENT_PREFIX_RE = re.compile(r"^\[([^\[\]]+)\]:\s*(.*)$")
+_COMMENT_PREFIX_RE = re.compile(r"^\[([^\[\]|]+?)(?:\s*\|\s*([^\[\]]+?))?\]:\s*(.*)$")
 
 
 def normalize_display_username(user_id):
@@ -38,12 +38,21 @@ def normalize_display_username(user_id):
     return cleaned.strip()
 
 
-def stamp_solution_comment(previous_comment, new_comment, username):
+def format_comment_timestamp(dt=None):
+    """Formats a timestamp in local M/D/YYYY h:mm AM/PM style for comment attribution."""
+    target = dt if dt is not None else datetime.now()
+    hr24 = target.hour
+    ampm = "PM" if hr24 >= 12 else "AM"
+    hr12 = (hr24 % 12) or 12
+    return f"{target.month}/{target.day}/{target.year} {hr12}:{target.minute:02d} {ampm}"
+
+
+def stamp_solution_comment(previous_comment, new_comment, username, timestamp=None):
     """
-    Stamps new or modified lines in a solution memo with '[username]: '.
-    - Unchanged existing lines (including from other authors) are preserved verbatim.
-    - Lines modified by the same author keep a single '[username]: ' prefix.
-    - Lines modified by a different author or newly added lines are stamped with '[username]: '.
+    Stamps new or modified lines in a solution memo with '[username | timestamp]: '.
+    - Any unchanged line already present in previous_comment (including legacy unprefixed
+      lines or prior authors' timestamped lines) is preserved verbatim.
+    - Newly added or modified lines are stamped with '[username | M/D/YYYY h:mm AM/PM]: '.
     - Clearing the memo returns ''.
     """
     user_clean = normalize_display_username(username)
@@ -57,28 +66,60 @@ def stamp_solution_comment(previous_comment, new_comment, username):
         for line in prev_norm.split("\n")
         if line and line.strip()
     }
+    ts = str(timestamp or "").strip() or format_comment_timestamp()
 
     result_lines = []
     for raw_line in new_norm.split("\n"):
         stripped = raw_line.strip()
         if not stripped:
             continue
+        if stripped in prev_lines:
+            result_lines.append(stripped)
+            continue
         match = _COMMENT_PREFIX_RE.match(stripped)
         if match:
-            line_author = match.group(1).strip()
-            body = match.group(2).strip()
+            body = match.group(3).strip()
             if not body:
                 continue
-            if stripped in prev_lines:
-                result_lines.append(stripped)
-            elif line_author.lower() == user_clean.lower():
-                result_lines.append(f"[{user_clean}]: {body}")
-            else:
-                result_lines.append(f"[{user_clean}]: {body}")
+            result_lines.append(f"[{user_clean} | {ts}]: {body}")
         else:
-            result_lines.append(f"[{user_clean}]: {stripped}")
+            result_lines.append(f"[{user_clean} | {ts}]: {stripped}")
 
     return "\n".join(result_lines)
+
+
+def append_solution_comment(previous_comment, new_addition, username, timestamp=None):
+    """
+    Appends new comment line(s) onto previous_comment in oldest-on-top order.
+    Preserves all existing lines (including legacy unprefixed lines) verbatim on top,
+    and stamps each non-empty added line at the bottom with '[username | timestamp]: '.
+    """
+    user_clean = normalize_display_username(username)
+    prev_norm = str(previous_comment or "").replace("\r\n", "\n").replace("\r", "\n")
+    existing_lines = [line.strip() for line in prev_norm.split("\n") if line and line.strip()]
+
+    add_norm = str(new_addition or "").replace("\r\n", "\n").replace("\r", "\n")
+    if not add_norm.strip():
+        return "\n".join(existing_lines)
+
+    ts = str(timestamp or "").strip() or format_comment_timestamp()
+    added_lines = []
+    for raw_line in add_norm.split("\n"):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        match = _COMMENT_PREFIX_RE.match(stripped)
+        if match:
+            body = match.group(3).strip()
+            if not body:
+                continue
+            added_lines.append(f"[{user_clean} | {ts}]: {body}")
+        else:
+            added_lines.append(f"[{user_clean} | {ts}]: {stripped}")
+
+    if not added_lines:
+        return "\n".join(existing_lines)
+    return "\n".join(existing_lines + added_lines)
 
 
 def public_session_info(sess):

@@ -1026,31 +1026,23 @@ class PfsRouteDrawer {
     if (!summaryText || !window.dataStore) return;
 
     const ctx = this.currentContext;
-    const sn = (ctx.serialNo || '').trim();
-    const dt = (ctx.faDate || '').trim();
-    const ref = (ctx.refDes || '').trim();
-    const desc = (ctx.defectDescription || '').trim();
-    const key4 = `${sn}_${dt}_${ref}_${desc}`;
-    const key2 = `${sn}_${dt}`;
-
-    const currentAnn = (window.dataStore.annotationsMap && (window.dataStore.annotationsMap[key4] || window.dataStore.annotationsMap[key2])) || {};
-    const existingMemo = (currentAnn.fixComment || '').trim();
-    const updatedMemo = existingMemo ? `${existingMemo}\n${summaryText}` : summaryText;
-
-    const savedAnn = await window.dataStore.updateFixAnnotation(
+    const savedAnn = await window.dataStore.appendFixComment(
       ctx.serialNo,
       ctx.faDate,
-      currentAnn.confirmedFix || 'Pending',
-      updatedMemo,
+      summaryText,
       ctx.refDes,
       ctx.defectDescription
     );
 
-    // Sync any currently open Record Details modal textarea
+    // Sync any currently open Record Details modal
     const modal = document.getElementById('record-comments-modal');
-    if (modal && modal.style.display === 'flex') {
+    if (modal && modal.style.display === 'flex' && savedAnn) {
       const ta = modal.querySelector('.fix-comment-textarea');
-      if (ta) ta.value = (savedAnn && savedAnn.fixComment !== undefined) ? savedAnn.fixComment : updatedMemo;
+      if (ta) ta.value = savedAnn.fixComment || '';
+      const listContainer = modal.querySelector('.solution-comments-list-container');
+      if (listContainer && this.mp && this.mp.annotationModal) {
+        listContainer.innerHTML = this.mp.annotationModal.renderStackedCommentsHtml(savedAnn.fixComment || '');
+      }
     }
 
     if (this.mp && typeof this.mp.showToast === 'function') {

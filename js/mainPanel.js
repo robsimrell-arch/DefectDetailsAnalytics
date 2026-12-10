@@ -184,7 +184,8 @@ class MainPanel {
     const active = document.activeElement;
     if (active && (
       active.classList.contains('fix-comment-textarea') || 
-      active.classList.contains('table-inline-input')
+      active.classList.contains('table-inline-input') ||
+      active.classList.contains('add-solution-comment-input')
     )) {
       return;
     }
@@ -297,6 +298,15 @@ class MainPanel {
   }
   handleFixCommentChange(serialNo, faDate, refDes, defectDescription, newComment, isDebounced = false, inputEl = null) {
     this.annotationModal.handleFixCommentChange(serialNo, faDate, refDes, defectDescription, newComment, isDebounced, inputEl);
+  }
+  toggleRawMemoEditor(btnEl) {
+    this.annotationModal.toggleRawMemoEditor(btnEl);
+  }
+  handleAddCommentKeydown(event, encSerialNo, encFaDate, encRefDes, encDefectDesc, inputEl) {
+    this.annotationModal.handleAddCommentKeydown(event, encSerialNo, encFaDate, encRefDes, encDefectDesc, inputEl);
+  }
+  submitEncodedAddSolutionComment(encSerialNo, encFaDate, encRefDes, encDefectDesc, triggerEl) {
+    return this.annotationModal.submitEncodedAddSolutionComment(encSerialNo, encFaDate, encRefDes, encDefectDesc, triggerEl);
   }
   openServerSettingsModal() { this.annotationModal.openServerSettingsModal(); }
   closeServerSettingsModal(event) { this.annotationModal.closeServerSettingsModal(event); }

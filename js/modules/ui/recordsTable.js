@@ -325,6 +325,23 @@ class RecordsTable {
         ? HierarchyBuilder.isValidSerialNo(r.serialNo)
         : Boolean(r.serialNo && String(r.serialNo).trim());
 
+      const safeSn = this.safeParam(r.serialNo);
+      const safeDt = this.safeParam(r.faDate);
+      const safeRef = this.safeParam(r.refDes);
+      const safeDesc = this.safeParam(r.defectDescription);
+      const commentItems = (window.DefectApp && window.DefectApp.AuthManager)
+        ? window.DefectApp.AuthManager.parseSolutionCommentLines(fixComment)
+        : [];
+      const stackPreviewHtml = commentItems.length > 0
+        ? `<div class="table-memo-stack" title="${this.escapeHtml(fixComment)}">${commentItems.map(item => {
+            if (item.isLegacy) {
+              return `<div class="table-memo-line legacy">${this.highlightText(item.text)}</div>`;
+            }
+            const metaText = item.timestamp ? `${item.author} · ${item.timestamp}` : item.author;
+            return `<div class="table-memo-line"><span class="table-memo-author">${this.escapeHtml(metaText)}:</span> ${this.highlightText(item.text)}</div>`;
+          }).join('')}</div>`
+        : '';
+
       html += `
         <tr class="record-row-clickable" data-row-index="${idx}" ondblclick="window.mainPanel.openRecordCommentsModalByIndex(${idx})" title="Double-click to view all failure, defect, repair comments & solution notes for this record">
           <td><span style="font-family: 'JetBrains Mono', monospace; font-weight: 600; color: var(--accent-blue);">${this.escapeHtml(r.faDate)}</span></td>
@@ -332,7 +349,7 @@ class RecordsTable {
           <td>
             <div class="sn-cell-wrapper">
               <span style="font-family: 'JetBrains Mono', monospace; color: var(--accent-amber);">${this.highlightText(r.serialNo || '-')}</span>
-              ${hasValidSn ? `<button type="button" class="btn-pfs-lookup-sm" onclick="event.stopPropagation(); window.mainPanel.openPfsRouteForRecord('${this.safeParam(r.serialNo)}', '${this.safeParam(r.parentPartNo)}', '${this.safeParam(r.faDate)}', '${this.safeParam(r.refDes)}', '${this.safeParam(r.defectDescription)}', '${this.safeParam(r.processRecorded)}')" ondblclick="event.stopPropagation();" title="Inspect live PFS route &amp; active step for SN ${this.escapeHtml(r.serialNo)}" aria-label="Inspect PFS Route for SN ${this.escapeHtml(r.serialNo)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg></button>` : ''}
+              ${hasValidSn ? `<button type="button" class="btn-pfs-lookup-sm" onclick="event.stopPropagation(); window.mainPanel.openPfsRouteForRecord('${safeSn}', '${this.safeParam(r.parentPartNo)}', '${safeDt}', '${safeRef}', '${safeDesc}', '${this.safeParam(r.processRecorded)}')" ondblclick="event.stopPropagation();" title="Inspect live PFS route &amp; active step for SN ${this.escapeHtml(r.serialNo)}" aria-label="Inspect PFS Route for SN ${this.escapeHtml(r.serialNo)}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg></button>` : ''}
             </div>
           </td>
           <td><span class="tag" style="background: rgba(56, 189, 248, 0.12); color: #38bdf8; border-color: rgba(56, 189, 248, 0.25); font-weight: 600;">${this.highlightText(r.processRecorded || '-')}</span></td>
@@ -340,9 +357,9 @@ class RecordsTable {
           <td><span class="tag">${this.highlightText(r.refDes)}</span></td>
           <td style="text-align: center; font-weight: 600;">${r.defectQuantity}</td>
           
-          <td onclick="event.stopPropagation()">
+          <td onclick="event.stopPropagation()" ondblclick="event.stopPropagation()">
             <select class="fix-status-badge ${this.mp.getFixStatusBadgeClass(fixStatus)}" 
-                    onchange="window.mainPanel.handleEncodedFixStatusChange('${this.safeParam(r.serialNo)}', '${this.safeParam(r.faDate)}', '${this.safeParam(r.refDes)}', '${this.safeParam(r.defectDescription)}', this.value, this)">
+                    onchange="window.mainPanel.handleEncodedFixStatusChange('${safeSn}', '${safeDt}', '${safeRef}', '${safeDesc}', this.value, this)">
               <option value="Pending" ${fixStatus === 'Pending' ? 'selected' : ''}>Pending</option>
               <option value="Yes" ${fixStatus === 'Yes' ? 'selected' : ''}>Yes</option>
               <option value="No" ${fixStatus === 'No' ? 'selected' : ''}>No</option>
@@ -352,11 +369,15 @@ class RecordsTable {
             ${(fixStatus !== 'Pending' && r.confirmedBy) ? `<div class="confirmed-by-meta" title="Confirmed by ${this.escapeHtml(r.confirmedBy)}${r.confirmedAt ? ` on ${this.escapeHtml(r.confirmedAt)}` : ''}">by ${this.escapeHtml(r.confirmedBy)}</div>` : ''}
           </td>
 
-          <td style="max-width: 220px;" onclick="event.stopPropagation()">
-            <textarea rows="1" class="table-inline-input table-inline-textarea"
-                      placeholder="Add solution memo..."
-                      oninput="window.mainPanel.handleEncodedFixCommentInput('${this.safeParam(r.serialNo)}', '${this.safeParam(r.faDate)}', '${this.safeParam(r.refDes)}', '${this.safeParam(r.defectDescription)}', this.value)"
-                      onchange="window.mainPanel.handleEncodedFixCommentChange('${this.safeParam(r.serialNo)}', '${this.safeParam(r.faDate)}', '${this.safeParam(r.refDes)}', '${this.safeParam(r.defectDescription)}', this.value, this)">${this.escapeHtml(fixComment)}</textarea>
+          <td style="min-width: 210px; max-width: 260px;" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()">
+            ${stackPreviewHtml}
+            <div class="table-add-comment-row">
+              <input type="text" class="table-inline-input add-solution-comment-input"
+                     placeholder="Add comment..."
+                     onkeydown="if(event.key==='Enter'){event.preventDefault(); window.mainPanel.submitEncodedAddSolutionComment('${safeSn}', '${safeDt}', '${safeRef}', '${safeDesc}', this);}" />
+              <button type="button" class="btn btn-sm table-add-comment-btn" title="Add Solution Comment"
+                      onclick="window.mainPanel.submitEncodedAddSolutionComment('${safeSn}', '${safeDt}', '${safeRef}', '${safeDesc}', this)">+</button>
+            </div>
           </td>
 
           <td style="max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-amber);" title="${this.escapeHtml(r.failureComment)}">${this.highlightText(r.failureComment || '-')}</td>

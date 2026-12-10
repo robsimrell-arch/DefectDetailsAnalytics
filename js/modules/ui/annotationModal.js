@@ -47,9 +47,48 @@ class AnnotationModal {
     return `<span class="confirmed-date-val" style="color: var(--accent-emerald); font-weight: 600; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace;" title="Solution Confirmed: ${this.escapeHtml(d.toLocaleString())}">${byLabel}: ${this.escapeHtml(dateStr)}</span>`;
   }
 
+  renderStackedCommentsHtml(fixComment) {
+    const items = (window.DefectApp && window.DefectApp.AuthManager)
+      ? window.DefectApp.AuthManager.parseSolutionCommentLines(fixComment)
+      : [];
+
+    if (!items || items.length === 0) {
+      return '<div class="solution-comments-empty">No solution comments yet.</div>';
+    }
+
+    return `<div class="solution-comments-list">${items.map(item => {
+      if (item.isLegacy) {
+        return `
+          <div class="solution-comment-item legacy">
+            <div class="solution-comment-body">${this.highlightText(item.text)}</div>
+          </div>
+        `;
+      }
+      return `
+        <div class="solution-comment-item">
+          <div class="solution-comment-meta">
+            <span class="solution-comment-author">${this.highlightText(item.author)}</span>
+            ${item.timestamp ? `<span class="solution-comment-time">${this.escapeHtml(item.timestamp)}</span>` : ''}
+          </div>
+          <div class="solution-comment-body">${this.highlightText(item.text)}</div>
+        </div>
+      `;
+    }).join('')}</div>`;
+  }
+
   renderCommentCardHtml(rec) {
     const fixStatus = rec.confirmedFix || 'Pending';
     const fixComment = rec.fixComment || '';
+    const commentItems = (window.DefectApp && window.DefectApp.AuthManager)
+      ? window.DefectApp.AuthManager.parseSolutionCommentLines(fixComment)
+      : [];
+    const currentUser = (window.authManager && window.authManager.getUsername)
+      ? (window.authManager.getUsername() || 'PFS User')
+      : 'PFS User';
+    const safeSn = this.safeParam(rec.serialNo);
+    const safeDt = this.safeParam(rec.faDate);
+    const safeRef = this.safeParam(rec.refDes);
+    const safeDesc = this.safeParam(rec.defectDescription);
     const hasValidSn = (typeof HierarchyBuilder !== 'undefined' && typeof HierarchyBuilder.isValidSerialNo === 'function')
       ? HierarchyBuilder.isValidSerialNo(rec.serialNo)
       : Boolean(rec.serialNo && String(rec.serialNo).trim());
@@ -112,18 +151,40 @@ class AnnotationModal {
         ` : ''}
 
         <div class="comment-block fix-memo-block" onclick="event.stopPropagation()">
-          <div class="comment-block-label emerald-label" style="display: flex; justify-content: space-between; align-items: center;">
+          <div class="comment-block-label emerald-label" style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
             <span style="display: flex; align-items: center; gap: 0.35rem;">
               <i data-lucide="check-square" style="width: 14px; height: 14px;"></i>
               <strong>Solution Memo</strong>
+              ${commentItems.length > 0 ? `<span class="solution-comment-count">${commentItems.length}</span>` : ''}
             </span>
-            <span style="font-size: 0.7rem; color: var(--text-muted); font-weight: 400;">Linked by SN: ${this.highlightText(rec.serialNo)} | Ref: ${this.highlightText(rec.refDes)}</span>
+            <span style="display: flex; align-items: center; gap: 0.6rem;">
+              <button type="button" class="btn btn-sm fix-memo-edit-btn" onclick="window.mainPanel.toggleRawMemoEditor(this)" title="Edit or remove existing comment lines">Edit</button>
+              <span style="font-size: 0.7rem; color: var(--text-muted); font-weight: 400;">Linked by SN: ${this.highlightText(rec.serialNo)} | Ref: ${this.highlightText(rec.refDes)}</span>
+            </span>
           </div>
-          <textarea class="fix-comment-textarea" 
-                    placeholder="Type solution notes, root cause confirmation, or testing results..."
-                    oninput="window.mainPanel.handleEncodedFixCommentInput('${this.safeParam(rec.serialNo)}', '${this.safeParam(rec.faDate)}', '${this.safeParam(rec.refDes)}', '${this.safeParam(rec.defectDescription)}', this.value)"
-                    onchange="window.mainPanel.handleEncodedFixCommentChange('${this.safeParam(rec.serialNo)}', '${this.safeParam(rec.faDate)}', '${this.safeParam(rec.refDes)}', '${this.safeParam(rec.defectDescription)}', this.value, this)"
-          >${this.escapeHtml(fixComment)}</textarea>
+
+          <div class="solution-comments-list-container">
+            ${this.renderStackedCommentsHtml(fixComment)}
+          </div>
+
+          <div class="fix-raw-editor-wrap" style="display: none;">
+            <textarea class="fix-comment-textarea" 
+                      placeholder="Edit full solution memo lines..."
+                      oninput="window.mainPanel.handleEncodedFixCommentInput('${safeSn}', '${safeDt}', '${safeRef}', '${safeDesc}', this.value)"
+                      onchange="window.mainPanel.handleEncodedFixCommentChange('${safeSn}', '${safeDt}', '${safeRef}', '${safeDesc}', this.value, this)"
+            >${this.escapeHtml(fixComment)}</textarea>
+          </div>
+
+          <div class="add-solution-comment-row">
+            <textarea rows="1" class="add-solution-comment-input"
+                      placeholder="Add a comment as ${this.escapeHtml(currentUser)}... (Enter to post, Shift+Enter for new line)"
+                      onkeydown="window.mainPanel.handleAddCommentKeydown(event, '${safeSn}', '${safeDt}', '${safeRef}', '${safeDesc}', this)"
+            ></textarea>
+            <button type="button" class="btn btn-sm btn-primary add-solution-comment-btn"
+                    onclick="window.mainPanel.submitEncodedAddSolutionComment('${safeSn}', '${safeDt}', '${safeRef}', '${safeDesc}', this)">
+              Add Comment
+            </button>
+          </div>
         </div>
 
         <div class="comment-meta">
@@ -325,11 +386,100 @@ class AnnotationModal {
     if (currentAnn.fixComment === newComment) return;
 
     const saved = await window.dataStore.updateFixAnnotation(serialNo, faDate, currentAnn.confirmedFix || 'Pending', newComment, refDes, defectDescription);
-    if (!isDebounced && inputEl && document.activeElement !== inputEl && saved && saved.fixComment !== undefined) {
-      inputEl.value = saved.fixComment;
+    if (!isDebounced && inputEl && saved && saved.fixComment !== undefined) {
+      if (document.activeElement !== inputEl) {
+        inputEl.value = saved.fixComment;
+      }
+      const memoBlock = inputEl.closest('.fix-memo-block');
+      if (memoBlock) {
+        const listContainer = memoBlock.querySelector('.solution-comments-list-container');
+        if (listContainer) {
+          listContainer.innerHTML = this.renderStackedCommentsHtml(saved.fixComment);
+        }
+      }
     }
     if (!isDebounced && saved) {
       this.mp.showToast('⚡ Solution memo synced to server backend');
+    }
+  }
+
+  toggleRawMemoEditor(btnEl) {
+    if (!btnEl) return;
+    const memoBlock = btnEl.closest('.fix-memo-block');
+    if (!memoBlock) return;
+    const wrap = memoBlock.querySelector('.fix-raw-editor-wrap');
+    if (!wrap) return;
+    const isHidden = wrap.style.display === 'none' || !wrap.style.display;
+    wrap.style.display = isHidden ? 'block' : 'none';
+    btnEl.textContent = isHidden ? 'Done' : 'Edit';
+    if (isHidden) {
+      const ta = wrap.querySelector('.fix-comment-textarea');
+      if (ta) ta.focus();
+    }
+  }
+
+  handleAddCommentKeydown(event, encSerialNo, encFaDate, encRefDes, encDefectDesc, inputEl) {
+    if (!event) return;
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      this.submitEncodedAddSolutionComment(encSerialNo, encFaDate, encRefDes, encDefectDesc, inputEl);
+    }
+  }
+
+  async submitEncodedAddSolutionComment(encSerialNo, encFaDate, encRefDes, encDefectDesc, triggerEl) {
+    if (!triggerEl || !window.dataStore) return;
+    const row = triggerEl.closest('.add-solution-comment-row, .table-add-comment-row') || triggerEl.parentElement;
+    if (!row) return;
+    const inputEl = row.querySelector('.add-solution-comment-input');
+    const btnEl = row.querySelector('.add-solution-comment-btn, .table-add-comment-btn');
+    if (!inputEl) return;
+
+    const text = String(inputEl.value || '').trim();
+    if (!text) {
+      inputEl.focus();
+      return;
+    }
+
+    const serialNo = decodeURIComponent(encSerialNo || '');
+    const faDate = decodeURIComponent(encFaDate || '');
+    const refDes = decodeURIComponent(encRefDes || '');
+    const defectDescription = decodeURIComponent(encDefectDesc || '');
+
+    if (btnEl) btnEl.disabled = true;
+    inputEl.disabled = true;
+    try {
+      const saved = await window.dataStore.appendFixComment(serialNo, faDate, text, refDes, defectDescription);
+      if (saved) {
+        inputEl.value = '';
+        const memoBlock = triggerEl.closest('.fix-memo-block');
+        if (memoBlock) {
+          const listContainer = memoBlock.querySelector('.solution-comments-list-container');
+          if (listContainer) {
+            listContainer.innerHTML = this.renderStackedCommentsHtml(saved.fixComment || '');
+          }
+          const rawTa = memoBlock.querySelector('.fix-comment-textarea');
+          if (rawTa) {
+            rawTa.value = saved.fixComment || '';
+          }
+        }
+        const modal = document.getElementById('record-comments-modal');
+        if (modal && modal.style.display === 'flex') {
+          const modalList = modal.querySelector('.solution-comments-list-container');
+          if (modalList) {
+            modalList.innerHTML = this.renderStackedCommentsHtml(saved.fixComment || '');
+          }
+          const modalTa = modal.querySelector('.fix-comment-textarea');
+          if (modalTa) {
+            modalTa.value = saved.fixComment || '';
+          }
+        }
+        if (this.mp && typeof this.mp.showToast === 'function') {
+          this.mp.showToast('⚡ Solution comment added');
+        }
+      }
+    } finally {
+      inputEl.disabled = false;
+      if (btnEl) btnEl.disabled = false;
     }
   }
 

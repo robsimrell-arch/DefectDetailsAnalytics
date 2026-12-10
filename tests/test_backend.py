@@ -17,8 +17,11 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 import server
+from datetime import datetime
 from backend import handlers as backend_handlers
 from backend.auth import (
+    append_solution_comment,
+    format_comment_timestamp,
     normalize_display_username,
     session_manager,
     stamp_solution_comment,
@@ -84,14 +87,56 @@ class TestServerEndpoints(unittest.TestCase):
         self.assertEqual(normalize_display_username("CORP/Alice.Smith"), "Alice.Smith")
         self.assertEqual(normalize_display_username("  bob  "), "bob")
 
-        s1 = stamp_solution_comment("", "Replaced U4", "jdoe")
-        self.assertEqual(s1, "[jdoe]: Replaced U4")
+        self.assertEqual(format_comment_timestamp(datetime(2026, 12, 10, 8, 5)), "12/10/2026 8:05 AM")
+        self.assertEqual(format_comment_timestamp(datetime(2026, 12, 10, 14, 30)), "12/10/2026 2:30 PM")
 
-        s2 = stamp_solution_comment(s1, "[jdoe]: Replaced U4\nVerified on ICT", "asmith")
-        self.assertEqual(s2, "[jdoe]: Replaced U4\n[asmith]: Verified on ICT")
+        s1 = stamp_solution_comment("", "Replaced U4", "jdoe", timestamp="12/10/2026 8:05 AM")
+        self.assertEqual(s1, "[jdoe | 12/10/2026 8:05 AM]: Replaced U4")
 
-        s3 = stamp_solution_comment(s2, "[jdoe]: Replaced U4 and R12\n[asmith]: Verified on ICT", "jdoe")
-        self.assertEqual(s3, "[jdoe]: Replaced U4 and R12\n[asmith]: Verified on ICT")
+        # Unchanged timestamped lines keep original author and timestamp
+        s2 = stamp_solution_comment(
+            s1,
+            "[jdoe | 12/10/2026 8:05 AM]: Replaced U4\nVerified on ICT",
+            "asmith",
+            timestamp="12/10/2026 9:15 AM",
+        )
+        self.assertEqual(
+            s2,
+            "[jdoe | 12/10/2026 8:05 AM]: Replaced U4\n[asmith | 12/10/2026 9:15 AM]: Verified on ICT",
+        )
+
+        # Unchanged legacy unprefixed lines stay unprefixed verbatim
+        legacy_preserved = stamp_solution_comment(
+            "Test 23456",
+            "Test 23456\nConfirmed fix on station 2",
+            "jdoe",
+            timestamp="12/10/2026 10:00 AM",
+        )
+        self.assertEqual(
+            legacy_preserved,
+            "Test 23456\n[jdoe | 12/10/2026 10:00 AM]: Confirmed fix on station 2",
+        )
+
+        # Appending stacks oldest-on-top and preserves legacy unprefixed lines
+        appended = append_solution_comment(
+            "Test 23456",
+            "Added new note",
+            "BEI\\jdoe",
+            timestamp="12/10/2026 10:05 AM",
+        )
+        self.assertEqual(appended, "Test 23456\n[jdoe | 12/10/2026 10:05 AM]: Added new note")
+
+        # Editing an existing line re-stamps with current author + timestamp without double prefix
+        s3 = stamp_solution_comment(
+            s2,
+            "[jdoe | 12/10/2026 8:05 AM]: Replaced U4 and R12\n[asmith | 12/10/2026 9:15 AM]: Verified on ICT",
+            "jdoe",
+            timestamp="12/10/2026 11:00 AM",
+        )
+        self.assertEqual(
+            s3,
+            "[jdoe | 12/10/2026 11:00 AM]: Replaced U4 and R12\n[asmith | 12/10/2026 9:15 AM]: Verified on ICT",
+        )
 
         s4 = stamp_solution_comment(s3, "   \n  ", "jdoe")
         self.assertEqual(s4, "")
@@ -181,6 +226,29 @@ class TestServerEndpoints(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
                     return json.loads(resp.read().decode("utf-8"))
 
+            # Seed a legacy unprefixed annotation on disk
+            legacy_file = os.path.join(temp_data_dir, "fix_annotations.json")
+            with open(legacy_file, "w", encoding="utf-8") as f:
+                json.dump({
+                    "LEG1_2026-01-01_U1_OPEN": {
+                        "key": "LEG1_2026-01-01_U1_OPEN",
+                        "serialNo": "LEG1",
+                        "faDate": "2026-01-01",
+                        "confirmedFix": "Pending",
+                        "fixComment": "Legacy unprefixed memo",
+                    }
+                }, f)
+
+            r_leg = post_ann(jdoe_headers, {
+                "key": "LEG1_2026-01-01_U1_OPEN",
+                "serialNo": "LEG1",
+                "faDate": "2026-01-01",
+                "appendComment": "Follow-up from jdoe",
+            })
+            leg_lines = r_leg["annotation"]["fixComment"].split("\n")
+            self.assertEqual(leg_lines[0], "Legacy unprefixed memo")
+            self.assertRegex(leg_lines[1], r"^\[jdoe \| \d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2} [AP]M\]: Follow-up from jdoe$")
+
             r1 = post_ann(jdoe_headers, {
                 "key": "SN1_2026-01-01_U4_OPEN",
                 "aliasKey": "SN1_2026-01-01",
@@ -192,22 +260,24 @@ class TestServerEndpoints(unittest.TestCase):
                 "fixComment": "Replaced U4",
             })
             ann1 = r1["annotation"]
-            self.assertEqual(ann1["fixComment"], "[jdoe]: Replaced U4")
+            self.assertRegex(ann1["fixComment"], r"^\[jdoe \| \d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2} [AP]M\]: Replaced U4$")
             self.assertEqual(ann1["confirmedBy"], "jdoe")
             self.assertEqual(ann1["updatedBy"], "jdoe")
 
-            # Second user appends a new line without changing confirmedFix -> preserves confirmedBy='jdoe'
+            # Second user appends via appendComment (oldest-on-top) -> preserves first line, timestamp & confirmedBy='jdoe'
             r2 = post_ann(asmith_headers, {
                 "key": "SN1_2026-01-01_U4_OPEN",
                 "serialNo": "SN1",
                 "faDate": "2026-01-01",
                 "refDes": "U4",
                 "defectDescription": "OPEN",
-                "confirmedFix": "Yes",
-                "fixComment": "[jdoe]: Replaced U4\nVerified on ICT",
+                "appendComment": "Verified on ICT",
             })
             ann2 = r2["annotation"]
-            self.assertEqual(ann2["fixComment"], "[jdoe]: Replaced U4\n[asmith]: Verified on ICT")
+            lines2 = ann2["fixComment"].split("\n")
+            self.assertEqual(len(lines2), 2)
+            self.assertEqual(lines2[0], ann1["fixComment"])
+            self.assertRegex(lines2[1], r"^\[asmith \| \d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2} [AP]M\]: Verified on ICT$")
             self.assertEqual(ann2["confirmedBy"], "jdoe")
             self.assertEqual(ann2["updatedBy"], "asmith")
 

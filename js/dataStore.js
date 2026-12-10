@@ -355,7 +355,8 @@ class DataStore {
     const activeEl = document.activeElement;
     if (!force && activeEl && (
       activeEl.classList.contains('fix-comment-textarea') || 
-      activeEl.classList.contains('table-inline-input')
+      activeEl.classList.contains('table-inline-input') ||
+      activeEl.classList.contains('add-solution-comment-input')
     )) {
       this.pendingNotify = true;
       return;
@@ -458,6 +459,123 @@ class DataStore {
     return changedCount;
   }
 
+  async _persistAnnotation(key4, key2, optimisticPayload, serverRequestBody) {
+    this.annotationsMap[key4] = { ...optimisticPayload };
+    if (key2 && key2 !== key4) {
+      this.annotationsMap[key2] = {
+        ...optimisticPayload,
+        key: key2
+      };
+    }
+
+    this.applyAnnotationsToRecords();
+
+    try {
+      localStorage.setItem('DEFECT_APP_FIX_ANNOTATIONS', JSON.stringify(this.annotationsMap));
+      if (this.syncChannel) {
+        this.syncChannel.postMessage('annotation_updated');
+      }
+    } catch (e) {}
+
+    let sentSuccess = false;
+    let authoritativeEntry = optimisticPayload;
+    const baseUrl = await this.getActiveServerUrl();
+
+    if (baseUrl) {
+      try {
+        const res1 = await window.authManager.authFetch(`${baseUrl}/api/annotations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(serverRequestBody)
+        });
+        if (res1.ok) {
+          sentSuccess = true;
+          const respJson = await res1.json().catch(() => null);
+          if (respJson && respJson.annotation && typeof respJson.annotation === 'object') {
+            authoritativeEntry = respJson.annotation;
+            this.annotationsMap[key4] = authoritativeEntry;
+            if (key2 && key2 !== key4) {
+              this.annotationsMap[key2] = { ...authoritativeEntry, key: key2 };
+            }
+            this.applyAnnotationsToRecords();
+            try {
+              localStorage.setItem('DEFECT_APP_FIX_ANNOTATIONS', JSON.stringify(this.annotationsMap));
+            } catch (eSave) {}
+          }
+          this.lastSyncTime = new Date();
+          this.syncStatus = 'connected';
+          this.updateSyncBadgeOnly();
+        }
+      } catch (e) {
+        console.warn('Could not post annotation update to server:', e);
+      }
+    }
+
+    if (!sentSuccess) {
+      this.enqueueOfflinePayload(optimisticPayload);
+    }
+
+    this.buildTree();
+    this.notify(true);
+    return authoritativeEntry;
+  }
+
+  async appendFixComment(serialNo, faDate, commentText, refDes = '', defectDescription = '') {
+    const currentUser = (window.authManager && window.authManager.isAuthenticated)
+      ? window.authManager.getUsername()
+      : '';
+    if (!currentUser) {
+      if (window.authManager) {
+        window.authManager.showLoginGate('Please sign in with PFS to add solution comments.');
+      }
+      return null;
+    }
+
+    const addedRaw = String(commentText || '').trim();
+    if (!addedRaw) return null;
+
+    const sn = (serialNo || '').trim();
+    const dt = (faDate || '').trim();
+    const ref = (refDes || '').trim();
+    const desc = (defectDescription || '').trim();
+    const nowIso = new Date().toISOString();
+    const key4 = `${sn}_${dt}_${ref}_${desc}`;
+    const key2 = `${sn}_${dt}`;
+    const existing = this.annotationsMap[key4] || this.annotationsMap[key2] || {};
+
+    const appendedComment = (window.DefectApp && window.DefectApp.AuthManager)
+      ? window.DefectApp.AuthManager.appendSolutionComment(existing.fixComment || '', addedRaw, currentUser)
+      : addedRaw;
+
+    const payload = {
+      key: key4,
+      aliasKey: (key2 && key2 !== key4) ? key2 : undefined,
+      serialNo: sn,
+      faDate: dt,
+      refDes: ref,
+      defectDescription: desc,
+      confirmedFix: existing.confirmedFix || 'Pending',
+      confirmedBy: existing.confirmedBy || '',
+      confirmedAt: existing.confirmedAt || null,
+      fixComment: appendedComment,
+      updatedBy: currentUser,
+      updatedAt: nowIso
+    };
+
+    const serverRequestBody = {
+      key: key4,
+      aliasKey: (key2 && key2 !== key4) ? key2 : undefined,
+      serialNo: sn,
+      faDate: dt,
+      refDes: ref,
+      defectDescription: desc,
+      confirmedFix: existing.confirmedFix || 'Pending',
+      appendComment: addedRaw
+    };
+
+    return this._persistAnnotation(key4, key2, payload, serverRequestBody);
+  }
+
   async updateFixAnnotation(serialNo, faDate, confirmedFix, fixComment, refDes = '', defectDescription = '') {
     const currentUser = (window.authManager && window.authManager.isAuthenticated)
       ? window.authManager.getUsername()
@@ -498,7 +616,7 @@ class DataStore {
       ? window.DefectApp.AuthManager.stampSolutionComment(existing.fixComment || '', rawIncomingComment, currentUser)
       : rawIncomingComment.trim();
 
-    let payload = {
+    const payload = {
       key: key4,
       aliasKey: (key2 && key2 !== key4) ? key2 : undefined,
       serialNo: sn,
@@ -513,74 +631,18 @@ class DataStore {
       updatedAt: nowIso
     };
 
-    this.annotationsMap[key4] = { ...payload };
-    if (key2 && key2 !== key4) {
-      this.annotationsMap[key2] = {
-        ...payload,
-        key: key2
-      };
-    }
+    const serverRequestBody = {
+      key: key4,
+      aliasKey: (key2 && key2 !== key4) ? key2 : undefined,
+      serialNo: sn,
+      faDate: dt,
+      refDes: ref,
+      defectDescription: desc,
+      confirmedFix: nextFix,
+      fixComment: rawIncomingComment
+    };
 
-    this.applyAnnotationsToRecords();
-
-    try {
-      localStorage.setItem('DEFECT_APP_FIX_ANNOTATIONS', JSON.stringify(this.annotationsMap));
-      if (this.syncChannel) {
-        this.syncChannel.postMessage('annotation_updated');
-      }
-    } catch (e) {}
-
-    let sentSuccess = false;
-    let authoritativeEntry = payload;
-    const baseUrl = await this.getActiveServerUrl();
-
-    if (baseUrl) {
-      try {
-        const serverRequestBody = {
-          key: key4,
-          aliasKey: (key2 && key2 !== key4) ? key2 : undefined,
-          serialNo: sn,
-          faDate: dt,
-          refDes: ref,
-          defectDescription: desc,
-          confirmedFix: nextFix,
-          fixComment: rawIncomingComment
-        };
-        const res1 = await window.authManager.authFetch(`${baseUrl}/api/annotations`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(serverRequestBody)
-        });
-        if (res1.ok) {
-          sentSuccess = true;
-          const respJson = await res1.json().catch(() => null);
-          if (respJson && respJson.annotation && typeof respJson.annotation === 'object') {
-            authoritativeEntry = respJson.annotation;
-            this.annotationsMap[key4] = authoritativeEntry;
-            if (key2 && key2 !== key4) {
-              this.annotationsMap[key2] = { ...authoritativeEntry, key: key2 };
-            }
-            this.applyAnnotationsToRecords();
-            try {
-              localStorage.setItem('DEFECT_APP_FIX_ANNOTATIONS', JSON.stringify(this.annotationsMap));
-            } catch (eSave) {}
-          }
-          this.lastSyncTime = new Date();
-          this.syncStatus = 'connected';
-          this.updateSyncBadgeOnly();
-        }
-      } catch (e) {
-        console.warn('Could not post annotation update to server:', e);
-      }
-    }
-
-    if (!sentSuccess) {
-      this.enqueueOfflinePayload(payload);
-    }
-
-    this.buildTree();
-    this.notify(true);
-    return authoritativeEntry;
+    return this._persistAnnotation(key4, key2, payload, serverRequestBody);
   }
 
   setFixFilter(filter) {

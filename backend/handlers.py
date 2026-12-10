@@ -12,7 +12,7 @@ import subprocess
 import http.server
 
 from . import auth as pfs_auth
-from .auth import session_manager, stamp_solution_comment, public_session_info
+from .auth import session_manager, stamp_solution_comment, append_solution_comment, public_session_info
 from .config import APP_DIR, APP_VERSION, DEFAULT_PORT, get_config
 from .backup import create_rotating_backup
 from .network_utils import (
@@ -504,11 +504,16 @@ class LocalHostServerHandler(http.server.SimpleHTTPRequestHandler):
 
                         existing = annotations.get(key) or (annotations.get(alias_key) if alias_key else None) or {}
                         prev_comment = str(existing.get('fixComment', '') or '') if isinstance(existing, dict) else ''
-                        incoming_comment = str(payload.get('fixComment', '') or '')
-                        stamped_comment = stamp_solution_comment(prev_comment, incoming_comment, username)
+                        append_raw = str(payload.get('appendComment', '') or '')
+                        if append_raw.strip():
+                            stamped_comment = append_solution_comment(prev_comment, append_raw, username)
+                        else:
+                            incoming_comment = str(payload.get('fixComment', '') or '')
+                            stamped_comment = stamp_solution_comment(prev_comment, incoming_comment, username)
 
                         prev_fix = str(existing.get('confirmedFix', 'Pending') or 'Pending').strip() if isinstance(existing, dict) else 'Pending'
-                        new_fix = str(payload.get('confirmedFix', 'Pending') or 'Pending').strip() or 'Pending'
+                        raw_fix = payload.get('confirmedFix')
+                        new_fix = str((raw_fix if raw_fix not in (None, '') else prev_fix) or 'Pending').strip() or 'Pending'
 
                         if new_fix == 'Pending':
                             confirmed_by = ''

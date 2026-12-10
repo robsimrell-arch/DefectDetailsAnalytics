@@ -26,7 +26,46 @@ class AuthManager {
     return cleaned.trim();
   }
 
-  static stampSolutionComment(previousComment, newComment, username) {
+  static formatCommentTimestamp(date = new Date()) {
+    const d = date instanceof Date ? date : new Date(date);
+    if (isNaN(d.getTime())) return '';
+    const hr24 = d.getHours();
+    const ampm = hr24 >= 12 ? 'PM' : 'AM';
+    const hr12 = (hr24 % 12) || 12;
+    const mins = String(d.getMinutes()).padStart(2, '0');
+    return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()} ${hr12}:${mins} ${ampm}`;
+  }
+
+  static parseSolutionCommentLines(commentText) {
+    const norm = String(commentText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const prefixRe = /^\[([^\[\]|]+?)(?:\s*\|\s*([^\[\]]+?))?\]:\s*(.*)$/;
+    const items = [];
+    for (const rawLine of norm.split('\n')) {
+      const stripped = rawLine.trim();
+      if (!stripped) continue;
+      const match = prefixRe.exec(stripped);
+      if (match) {
+        items.push({
+          raw: stripped,
+          author: match[1].trim(),
+          timestamp: (match[2] || '').trim(),
+          text: (match[3] || '').trim(),
+          isLegacy: false
+        });
+      } else {
+        items.push({
+          raw: stripped,
+          author: '',
+          timestamp: '',
+          text: stripped,
+          isLegacy: true
+        });
+      }
+    }
+    return items;
+  }
+
+  static stampSolutionComment(previousComment, newComment, username, timestamp = '') {
     const userClean = AuthManager.normalizeUsername(username);
     const newNorm = String(newComment || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     if (!newNorm.trim()) return '';
@@ -38,31 +77,61 @@ class AuthManager {
         .map(line => line.trim())
         .filter(Boolean)
     );
-
-    const prefixRe = /^\[([^\[\]]+)\]:\s*(.*)$/;
+    const ts = String(timestamp || '').trim() || AuthManager.formatCommentTimestamp();
+    const prefixRe = /^\[([^\[\]|]+?)(?:\s*\|\s*([^\[\]]+?))?\]:\s*(.*)$/;
     const resultLines = [];
 
     for (const rawLine of newNorm.split('\n')) {
       const stripped = rawLine.trim();
       if (!stripped) continue;
+      if (prevLines.has(stripped)) {
+        resultLines.push(stripped);
+        continue;
+      }
       const match = prefixRe.exec(stripped);
       if (match) {
-        const lineAuthor = match[1].trim();
-        const body = match[2].trim();
+        const body = (match[3] || '').trim();
         if (!body) continue;
-        if (prevLines.has(stripped)) {
-          resultLines.push(stripped);
-        } else if (lineAuthor.toLowerCase() === userClean.toLowerCase()) {
-          resultLines.push(`[${userClean}]: ${body}`);
-        } else {
-          resultLines.push(`[${userClean}]: ${body}`);
-        }
+        resultLines.push(`[${userClean} | ${ts}]: ${body}`);
       } else {
-        resultLines.push(`[${userClean}]: ${stripped}`);
+        resultLines.push(`[${userClean} | ${ts}]: ${stripped}`);
       }
     }
 
     return resultLines.join('\n');
+  }
+
+  static appendSolutionComment(previousComment, newAddition, username, timestamp = '') {
+    const userClean = AuthManager.normalizeUsername(username);
+    const prevNorm = String(previousComment || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const existingLines = prevNorm.split('\n').map(l => l.trim()).filter(Boolean);
+
+    const addNorm = String(newAddition || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (!addNorm.trim()) {
+      return existingLines.join('\n');
+    }
+
+    const ts = String(timestamp || '').trim() || AuthManager.formatCommentTimestamp();
+    const prefixRe = /^\[([^\[\]|]+?)(?:\s*\|\s*([^\[\]]+?))?\]:\s*(.*)$/;
+    const addedLines = [];
+
+    for (const rawLine of addNorm.split('\n')) {
+      const stripped = rawLine.trim();
+      if (!stripped) continue;
+      const match = prefixRe.exec(stripped);
+      if (match) {
+        const body = (match[3] || '').trim();
+        if (!body) continue;
+        addedLines.push(`[${userClean} | ${ts}]: ${body}`);
+      } else {
+        addedLines.push(`[${userClean} | ${ts}]: ${stripped}`);
+      }
+    }
+
+    if (addedLines.length === 0) {
+      return existingLines.join('\n');
+    }
+    return existingLines.concat(addedLines).join('\n');
   }
 
   escapeHtml(str) {

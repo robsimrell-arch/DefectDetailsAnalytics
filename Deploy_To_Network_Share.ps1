@@ -62,11 +62,13 @@ $verifyFiles = @(
     "server.py",
     "version.txt",
     "Launch_Dashboard.ps1",
+    "backend\auth.py",
     "backend\config.py",
     "backend\handlers.py",
     "backend\pfs_client.py",
     "css\styles.css",
     "js\mainPanel.js",
+    "js\modules\auth\authManager.js",
     "js\modules\ui\pfsRouteDrawer.js",
     "js\modules\ui\recordsTable.js",
     "js\modules\ui\annotationModal.js"
