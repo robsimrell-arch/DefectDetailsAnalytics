@@ -215,5 +215,45 @@ class TestFrontendModules(unittest.TestCase):
             is_valid, msg = self._check_balance(full_path)
             self.assertTrue(is_valid, f"Syntax / bracket error in {mod}: {msg}")
 
+    def test_multi_value_search_and_paste_support(self):
+        checks = {
+            'js/modules/data/hierarchyBuilder.js': [
+                'static formatMultiValuePaste(',
+                'static applyFormattedPaste(',
+                'static getSearchableText(',
+                'static parseSearchGroups(',
+                'static matchesSearchGroups(',
+            ],
+            'js/dataStore.js': [
+                'parseSearchGroups(',
+                'matchesSearchGroups(',
+            ],
+            'js/modules/ui/recordsTable.js': [
+                'parseSearchGroups(',
+                'parseSearchTokens(',
+            ],
+            'js/treeView.js': [
+                'parseSearchGroups(',
+                'parseSearchTokens(',
+                'matchedGroupsSuffix',
+            ],
+            'js/modules/ui/chartRenderer.js': [
+                'formatSearchTrailLabel(',
+            ],
+            'js/app.js': [
+                'applyFormattedPaste(',
+                "targetVal === 'serialNo'",
+            ],
+            'js/mainPanel.js': [
+                'applyFormattedPaste(',
+            ],
+        }
+        for rel_path, snippets in checks.items():
+            full_path = os.path.join(PROJECT_ROOT, rel_path)
+            with open(full_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+            for snippet in snippets:
+                self.assertIn(snippet, content, f"Expected '{snippet}' in {rel_path}")
+
 if __name__ == '__main__':
     unittest.main()

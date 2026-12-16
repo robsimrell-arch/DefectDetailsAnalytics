@@ -173,42 +173,198 @@ class HierarchyBuilder {
     return rec;
   }
 
-  static parseSearchTokens(query) {
+  static formatMultiValuePaste(rawText) {
+    if (!rawText || typeof rawText !== 'string') return null;
+    const multiLineRegex = /[\r\n\t]/;
+    if (!multiLineRegex.test(rawText)) return null;
+
+    const splitRegex = /[\r\n\t]+/;
+    const parts = rawText
+      .split(splitRegex)
+      .map(s => s.trim())
+      .filter(s => s.length > 0);
+
+    if (parts.length === 0) return '';
+    if (parts.length === 1) return parts[0];
+    return parts.join(', ');
+  }
+
+  static applyFormattedPaste(inputEl, event, rawText) {
+    const formatted = HierarchyBuilder.formatMultiValuePaste(rawText);
+    if (formatted === null || !inputEl) return false;
+
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault();
+    }
+
+    const val = inputEl.value || '';
+    const start = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : val.length;
+    const end = typeof inputEl.selectionEnd === 'number' ? inputEl.selectionEnd : val.length;
+    const before = val.slice(0, start);
+    const after = val.slice(end);
+
+    const endsWithDelimRegex = /[,;|]\s*$/;
+    const startsWithDelimRegex = /^\s*[,;|]/;
+    const prefix = (before.trim() && formatted && !endsWithDelimRegex.test(before)) ? ', ' : '';
+    const suffix = (after.trim() && formatted && !startsWithDelimRegex.test(after)) ? ', ' : '';
+
+    const inserted = prefix + formatted + suffix;
+    inputEl.value = before + inserted + after;
+
+    const newCursorPos = before.length + inserted.length;
+    if (typeof inputEl.setSelectionRange === 'function') {
+      inputEl.setSelectionRange(newCursorPos, newCursorPos);
+    }
+    return true;
+  }
+
+  static getSearchableText(rec, target) {
+    if (!rec) return '';
+    if (target === 'all') {
+      return rec._searchStr || '';
+    } else if (target === 'refDes') {
+      return (rec.refDes || '').toLowerCase();
+    } else if (target === 'serialNo') {
+      return (rec.serialNo || '').toLowerCase();
+    } else if (target === 'defectDescription') {
+      return (rec.defectDescription || '').toLowerCase();
+    } else if (target === 'process') {
+      return (rec.processRecorded || '').toLowerCase();
+    } else if (target === 'failureComments') {
+      return `${rec.failureComment || ''} ${rec.failureDescription || ''}`.toLowerCase();
+    } else if (target === 'comments') {
+      return `${rec.defectComment || ''} ${rec.failureComment || ''} ${rec.repairComment || ''} ${rec.fixComment || ''} ${rec.failureDescription || ''} ${rec.repairDescription || ''}`.toLowerCase();
+    } else if (target === 'parts') {
+      return `${rec.parentPartNo || ''} ${rec.customer || ''}`.toLowerCase();
+    }
+    return rec._searchStr || '';
+  }
+
+  static parseSearchGroups(query, target = 'all') {
     if (!query || typeof query !== 'string') return [];
-    const tokens = [];
-    const regex = /"([^"]+)"|'([^']+)'|(\S+)/g;
+
+    const tokenRegex = /"([^"]+)"|'([^']+)'|([,;|\t\r\n]+)|([^\s"',;|\t\r\n]+)/g;
+    const items = [];
     let match;
-    while ((match = regex.exec(query)) !== null) {
-      const token = (match[1] || match[2] || match[3] || '').trim().toLowerCase();
-      if (token) {
-        tokens.push(token);
+    let hasRealTerm = false;
+
+    while ((match = tokenRegex.exec(query)) !== null) {
+      if (match[1] !== undefined || match[2] !== undefined) {
+        const quoted = (match[1] !== undefined ? match[1] : match[2]).trim().toLowerCase();
+        if (quoted) {
+          items.push({ type: 'term', value: quoted });
+          hasRealTerm = true;
+        }
+      } else if (match[3] !== undefined) {
+        items.push({ type: 'or' });
+      } else if (match[4] !== undefined) {
+        const word = match[4].trim().toLowerCase();
+        if (!word) continue;
+        if (word === 'or') {
+          items.push({ type: 'or_word', value: word });
+        } else {
+          items.push({ type: 'term', value: word });
+          hasRealTerm = true;
+        }
+      }
+    }
+
+    if (items.length === 0) return [];
+
+    const rawGroups = [];
+    if (target === 'serialNo') {
+      if (!hasRealTerm) {
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].type === 'or_word') {
+            rawGroups.push(['or']);
+            break;
+          }
+        }
+      } else {
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].type === 'term') {
+            rawGroups.push([items[i].value]);
+          }
+        }
+      }
+    } else {
+      let currentGroup = [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type === 'term') {
+          currentGroup.push(item.value);
+        } else if (item.type === 'or') {
+          if (currentGroup.length > 0) {
+            rawGroups.push(currentGroup);
+            currentGroup = [];
+          }
+        } else if (item.type === 'or_word') {
+          if (currentGroup.length > 0) {
+            rawGroups.push(currentGroup);
+            currentGroup = [];
+          } else if (rawGroups.length === 0 && !hasRealTerm) {
+            currentGroup.push('or');
+          }
+        }
+      }
+      if (currentGroup.length > 0) {
+        rawGroups.push(currentGroup);
+      }
+    }
+
+    const deduped = [];
+    const seen = new Set();
+    for (let i = 0; i < rawGroups.length; i++) {
+      const grp = rawGroups[i];
+      if (!grp || grp.length === 0) continue;
+      const key = grp.join('\u0000');
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(grp);
+      }
+    }
+    return deduped;
+  }
+
+  static parseSearchTokens(query, target = 'all') {
+    const groups = HierarchyBuilder.parseSearchGroups(query, target);
+    const seen = new Set();
+    const tokens = [];
+    for (let i = 0; i < groups.length; i++) {
+      for (let j = 0; j < groups[i].length; j++) {
+        const tok = groups[i][j];
+        if (tok && !seen.has(tok)) {
+          seen.add(tok);
+          tokens.push(tok);
+        }
       }
     }
     return tokens;
   }
 
+  static matchesSearchGroups(rec, target, groups) {
+    if (!groups || groups.length === 0) return true;
+    const str = HierarchyBuilder.getSearchableText(rec, target);
+    if (!str) return false;
+
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i];
+      let allMatch = true;
+      for (let j = 0; j < group.length; j++) {
+        if (!str.includes(group[j])) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) return true;
+    }
+    return false;
+  }
+
   static matchesSearchTokens(rec, target, tokens) {
     if (!tokens || tokens.length === 0) return true;
-    let str = '';
-    if (target === 'all') {
-      str = rec._searchStr || '';
-    } else if (target === 'refDes') {
-      str = (rec.refDes || '').toLowerCase();
-    } else if (target === 'serialNo') {
-      str = (rec.serialNo || '').toLowerCase();
-    } else if (target === 'defectDescription') {
-      str = (rec.defectDescription || '').toLowerCase();
-    } else if (target === 'process') {
-      str = (rec.processRecorded || '').toLowerCase();
-    } else if (target === 'failureComments') {
-      str = `${rec.failureComment || ''} ${rec.failureDescription || ''}`.toLowerCase();
-    } else if (target === 'comments') {
-      str = `${rec.defectComment || ''} ${rec.failureComment || ''} ${rec.repairComment || ''} ${rec.fixComment || ''} ${rec.failureDescription || ''} ${rec.repairDescription || ''}`.toLowerCase();
-    } else if (target === 'parts') {
-      str = `${rec.parentPartNo || ''} ${rec.customer || ''}`.toLowerCase();
-    } else {
-      str = rec._searchStr || '';
-    }
+    const str = HierarchyBuilder.getSearchableText(rec, target);
+    if (!str) return false;
 
     for (let i = 0; i < tokens.length; i++) {
       if (!str.includes(tokens[i])) return false;
@@ -228,9 +384,9 @@ class HierarchyBuilder {
     }
 
     if (searchQuery) {
-      const tokens = HierarchyBuilder.parseSearchTokens(searchQuery);
-      if (tokens.length > 0) {
-        filtered = filtered.filter(r => HierarchyBuilder.matchesSearchTokens(r, searchTarget, tokens));
+      const groups = HierarchyBuilder.parseSearchGroups(searchQuery, searchTarget);
+      if (groups.length > 0) {
+        filtered = filtered.filter(r => HierarchyBuilder.matchesSearchGroups(r, searchTarget, groups));
       }
     }
 

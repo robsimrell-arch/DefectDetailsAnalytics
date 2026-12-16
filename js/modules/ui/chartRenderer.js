@@ -18,6 +18,22 @@ class ChartRenderer {
       .replace(/'/g, '&#39;');
   }
 
+  formatSearchTrailLabel() {
+    if (!window.dataStore || !window.dataStore.searchQuery) return '';
+    const query = window.dataStore.searchQuery;
+    const target = window.dataStore.searchTarget || 'all';
+    const groups = typeof window.dataStore.parseSearchGroups === 'function'
+      ? window.dataStore.parseSearchGroups(query, target)
+      : [];
+    if (groups.length > 3) {
+      const unit = target === 'serialNo' ? 'SNs' : 'terms';
+      const preview = groups.slice(0, 2).map(g => g.join(' ')).join(', ');
+      return `[Search: ${groups.length} ${unit} (${preview}...)]`;
+    }
+    const label = query.length > 60 ? `${query.slice(0, 57)}...` : query;
+    return `[Search: "${label}"]`;
+  }
+
   setTimelineMetric(metric) {
     this.mp.timelineMetric = metric === 'uniqueSN' ? 'uniqueSN' : 'defects';
     try {
@@ -109,8 +125,9 @@ class ChartRenderer {
         if (level >= 5 && refDes) trail.push(`Ref Des: ${refDes}`);
       }
 
-      if (window.dataStore && window.dataStore.searchQuery) {
-        trail.push(`[Search: "${window.dataStore.searchQuery}"]`);
+      const searchTrail = this.formatSearchTrailLabel();
+      if (searchTrail) {
+        trail.push(searchTrail);
       }
 
       const fullTrail = trail.join(' ➔ ');
@@ -555,8 +572,9 @@ class ChartRenderer {
         if (level >= 4 && defectDescription) trail.push(`Defect: ${defectDescription}`);
         if (level >= 5 && refDes) trail.push(`Ref Des: ${refDes}`);
       }
-      if (window.dataStore && window.dataStore.searchQuery) {
-        trail.push(`[Search: "${window.dataStore.searchQuery}"]`);
+      const searchTrail = this.formatSearchTrailLabel();
+      if (searchTrail) {
+        trail.push(searchTrail);
       }
       const fullTrail = trail.join(' ➔ ');
       heading.innerHTML = `<i data-lucide="bar-chart-2" style="width: 18px; height: 18px; color: var(--accent-blue);"></i> Pareto 80/20 Analysis (${dimLabel}): ${this.escapeHtml(fullTrail)}`;

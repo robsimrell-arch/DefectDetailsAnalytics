@@ -72,6 +72,12 @@ function initApp() {
 
     treeSearchInput.addEventListener('paste', function(e) {
       clearTimeout(treeSearchDebounceTimer);
+      var clipboard = e.clipboardData || window.clipboardData;
+      var pastedText = clipboard ? clipboard.getData('text') : '';
+      if (typeof HierarchyBuilder !== 'undefined' && typeof HierarchyBuilder.applyFormattedPaste === 'function' && HierarchyBuilder.applyFormattedPaste(treeSearchInput, e, pastedText)) {
+        window.dataStore.setSearchQuery(treeSearchInput.value);
+        return;
+      }
       setTimeout(function() {
         window.dataStore.setSearchQuery(treeSearchInput.value);
       }, 10);
@@ -104,7 +110,13 @@ function initApp() {
   var searchTargetSelect = document.getElementById('tree-search-target');
   if (searchTargetSelect) {
     searchTargetSelect.addEventListener('change', function(e) {
-      window.dataStore.setSearchTarget(e.target.value);
+      var targetVal = e.target.value;
+      window.dataStore.setSearchTarget(targetVal);
+      if (treeSearchInput) {
+        treeSearchInput.placeholder = targetVal === 'serialNo'
+          ? 'Enter or paste SNs (SN1, SN2 or SN1 SN2)...'
+          : 'Search keywords, "phrases", or SN1, SN2...';
+      }
     });
   }
 

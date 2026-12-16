@@ -67,8 +67,13 @@ $verifyFiles = @(
     "backend\handlers.py",
     "backend\pfs_client.py",
     "css\styles.css",
+    "js\app.js",
+    "js\dataStore.js",
     "js\mainPanel.js",
+    "js\treeView.js",
     "js\modules\auth\authManager.js",
+    "js\modules\data\hierarchyBuilder.js",
+    "js\modules\ui\chartRenderer.js",
     "js\modules\ui\pfsRouteDrawer.js",
     "js\modules\ui\recordsTable.js",
     "js\modules\ui\annotationModal.js"

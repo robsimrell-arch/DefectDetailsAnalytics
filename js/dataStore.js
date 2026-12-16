@@ -376,7 +376,9 @@ class DataStore {
   normalizeRecord(r, idx) { return HierarchyBuilder.normalizeRecord(r, idx); }
   buildSearchStr(rec) { return HierarchyBuilder.buildSearchStr(rec); }
   isValidSerialNo(sn) { return HierarchyBuilder.isValidSerialNo(sn); }
-  parseSearchTokens(query) { return HierarchyBuilder.parseSearchTokens(query); }
+  parseSearchTokens(query, target = this.searchTarget) { return HierarchyBuilder.parseSearchTokens(query, target); }
+  parseSearchGroups(query, target = this.searchTarget) { return HierarchyBuilder.parseSearchGroups(query, target); }
+  matchesSearchGroups(rec, target, groups) { return HierarchyBuilder.matchesSearchGroups(rec, target, groups); }
   matchesSearchTokens(rec, target, tokens) { return HierarchyBuilder.matchesSearchTokens(rec, target, tokens); }
 
   // SyncEngine delegation
@@ -1233,7 +1235,10 @@ class DataStore {
     this.endDate = maxDateStr;
 
     const treeSearch = document.getElementById('tree-search-input');
-    if (treeSearch) treeSearch.value = '';
+    if (treeSearch) {
+      treeSearch.value = '';
+      treeSearch.placeholder = 'Search keywords, "phrases", or SN1, SN2...';
+    }
 
     const targetSelect = document.getElementById('tree-search-target');
     if (targetSelect) targetSelect.value = 'all';
@@ -1318,10 +1323,10 @@ class DataStore {
 
     if (this.searchQuery) {
       const target = this.searchTarget;
-      const tokens = this.parseSearchTokens(this.searchQuery);
+      const groups = this.parseSearchGroups(this.searchQuery, target);
 
-      if (tokens.length > 0) {
-        matched = matched.filter(r => this.matchesSearchTokens(r, target, tokens));
+      if (groups.length > 0) {
+        matched = matched.filter(r => this.matchesSearchGroups(r, target, groups));
       }
     }
 

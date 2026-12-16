@@ -30,17 +30,21 @@ class RecordsTable {
 
   getHighlightRegex(extraQuery) {
     const mainQ = (window.dataStore && window.dataStore.searchQuery) ? window.dataStore.searchQuery.trim() : '';
+    const searchTarget = (window.dataStore && window.dataStore.searchTarget) ? window.dataStore.searchTarget : 'all';
     const extraQ = (extraQuery !== undefined ? extraQuery : (this.mp.tableFilter || '')).trim();
-    const cacheKey = `${mainQ}__@@__${extraQ}`;
+    const cacheKey = `${mainQ}__@@__${searchTarget}__@@__${extraQ}`;
 
     if (this._cachedHighlightKey === cacheKey) {
       return this._cachedHighlightRegex;
     }
 
     const tokens = new Set();
-    const parseTokens = q => {
+    const parseTokens = (q, target) => {
       if (window.dataStore && typeof window.dataStore.parseSearchTokens === 'function') {
-        return window.dataStore.parseSearchTokens(q);
+        return window.dataStore.parseSearchTokens(q, target);
+      }
+      if (typeof HierarchyBuilder !== 'undefined' && typeof HierarchyBuilder.parseSearchTokens === 'function') {
+        return HierarchyBuilder.parseSearchTokens(q, target);
       }
       const t = [];
       const regex = /"([^"]+)"|'([^']+)'|(\S+)/g;
@@ -52,8 +56,8 @@ class RecordsTable {
       return t;
     };
 
-    if (mainQ) parseTokens(mainQ).forEach(w => { if (w.length > 0) tokens.add(w); });
-    if (extraQ) parseTokens(extraQ).forEach(w => { if (w.length > 0) tokens.add(w); });
+    if (mainQ) parseTokens(mainQ, searchTarget).forEach(w => { if (w.length > 0) tokens.add(w); });
+    if (extraQ) parseTokens(extraQ, 'all').forEach(w => { if (w.length > 0) tokens.add(w); });
 
     this._cachedHighlightKey = cacheKey;
 
@@ -62,7 +66,7 @@ class RecordsTable {
       return null;
     }
 
-    const words = Array.from(tokens).sort((a, b) => b.length - a.length);
+    const words = Array.from(tokens).sort((a, b) => b.length - a.length).slice(0, 250);
     const escapedWords = words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     this._cachedHighlightRegex = new RegExp(`(${escapedWords.join('|')})`, 'gi');
     return this._cachedHighlightRegex;
@@ -278,18 +282,19 @@ class RecordsTable {
 
     if (this.mp.tableFilter) {
       const q = this.mp.tableFilter;
-      records = records.filter(r => 
-        (r.serialNo || '').toLowerCase().includes(q) ||
-        (r.processRecorded || '').toLowerCase().includes(q) ||
-        (r.failureComment || '').toLowerCase().includes(q) ||
-        (r.defectComment || '').toLowerCase().includes(q) ||
-        (r.fixComment || '').toLowerCase().includes(q) ||
-        (r.defectDescription || '').toLowerCase().includes(q) ||
-        (r.refDes || '').toLowerCase().includes(q) ||
-        (r.debugTech || '').toLowerCase().includes(q) ||
-        (r.repairComment || '').toLowerCase().includes(q) ||
-        (r.confirmedBy || '').toLowerCase().includes(q)
-      );
+      let groups = null;
+      if (window.dataStore && typeof window.dataStore.parseSearchGroups === 'function') {
+        groups = window.dataStore.parseSearchGroups(q, 'all');
+      } else if (typeof HierarchyBuilder !== 'undefined' && typeof HierarchyBuilder.parseSearchGroups === 'function') {
+        groups = HierarchyBuilder.parseSearchGroups(q, 'all');
+      }
+      if (!groups || groups.length === 0) {
+        groups = [[q]];
+      }
+      records = records.filter(r => {
+        const rowText = `${r.parentPartNo || ''} ${r.serialNo || ''} ${r.processRecorded || ''} ${r.failureComment || ''} ${r.defectComment || ''} ${r.fixComment || ''} ${r.defectDescription || ''} ${r.refDes || ''} ${r.debugTech || ''} ${r.repairComment || ''} ${r.confirmedBy || ''}`.toLowerCase();
+        return groups.some(group => group.every(tok => rowText.includes(tok)));
+      });
     }
 
     records = this.sortData(records);

@@ -99,6 +99,16 @@ class MainPanel {
           this.renderTableOnly();
         }, 150);
       });
+      this.tableSearchInput.addEventListener('paste', (e) => {
+        clearTimeout(tableSearchDebounce);
+        const clipboard = e.clipboardData || window.clipboardData;
+        const pastedText = clipboard ? clipboard.getData('text') : '';
+        if (typeof HierarchyBuilder !== 'undefined' && typeof HierarchyBuilder.applyFormattedPaste === 'function' && HierarchyBuilder.applyFormattedPaste(this.tableSearchInput, e, pastedText)) {
+          this.tableFilter = this.tableSearchInput.value.toLowerCase().trim();
+          this.currentPage = 1;
+          this.renderTableOnly();
+        }
+      });
       this.tableSearchInput.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
           clearTimeout(tableSearchDebounce);

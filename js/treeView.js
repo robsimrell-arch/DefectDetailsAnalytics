@@ -31,19 +31,29 @@ class TreeView {
 
   getHighlightRegex() {
     const query = (window.dataStore && window.dataStore.searchQuery) ? window.dataStore.searchQuery.trim() : '';
+    const target = (window.dataStore && window.dataStore.searchTarget) ? window.dataStore.searchTarget : 'all';
     if (!query) return null;
-    if (this._cachedQuery === query && this._cachedRegex !== undefined) {
+    if (this._cachedQuery === query && this._cachedTarget === target && this._cachedRegex !== undefined) {
       return this._cachedRegex;
     }
-    const words = query.split(/\s+/).filter(w => w.length > 0);
+    let words = [];
+    if (window.dataStore && typeof window.dataStore.parseSearchTokens === 'function') {
+      words = window.dataStore.parseSearchTokens(query, target);
+    } else if (typeof HierarchyBuilder !== 'undefined' && typeof HierarchyBuilder.parseSearchTokens === 'function') {
+      words = HierarchyBuilder.parseSearchTokens(query, target);
+    } else {
+      words = query.split(/\s+/).filter(w => w.length > 0);
+    }
     if (words.length === 0) {
       this._cachedQuery = query;
+      this._cachedTarget = target;
       this._cachedRegex = null;
       return null;
     }
-    words.sort((a, b) => b.length - a.length);
+    words = words.slice().sort((a, b) => b.length - a.length).slice(0, 250);
     const escapedWords = words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     this._cachedQuery = query;
+    this._cachedTarget = target;
     this._cachedRegex = new RegExp(`(${escapedWords.join('|')})`, 'gi');
     return this._cachedRegex;
   }
@@ -152,18 +162,55 @@ class TreeView {
         parts: 'Part Numbers'
       };
       const filterLabel = (target && targetLabels[target]) ? `Filtered by ${targetLabels[target]}:` : 'Filtered by:';
+      const groups = (typeof window.dataStore.parseSearchGroups === 'function')
+        ? window.dataStore.parseSearchGroups(query, target)
+        : [];
+      const unit = target === 'serialNo' ? 'SN' : 'term';
+      let displayQuery = query;
+      if (groups.length > 3) {
+        const preview = groups.slice(0, 2).map(g => g.join(' ')).join(', ');
+        displayQuery = `${groups.length} ${unit}s (${preview}...)`;
+      } else if (query.length > 48) {
+        displayQuery = `${query.slice(0, 45)}...`;
+      }
+
+      let matchedGroupsSuffix = '';
+      if (groups.length > 1) {
+        const remaining = new Set();
+        for (let i = 0; i < groups.length; i++) remaining.add(i);
+        const getText = (typeof HierarchyBuilder !== 'undefined' && typeof HierarchyBuilder.getSearchableText === 'function')
+          ? (rec) => HierarchyBuilder.getSearchableText(rec, target)
+          : (rec) => (rec._searchStr || '');
+        for (let rIdx = 0; rIdx < activeRecs.length && remaining.size > 0; rIdx++) {
+          const text = getText(activeRecs[rIdx]);
+          if (!text) continue;
+          for (const gIdx of Array.from(remaining)) {
+            const grp = groups[gIdx];
+            let ok = true;
+            for (let tIdx = 0; tIdx < grp.length; tIdx++) {
+              if (!text.includes(grp[tIdx])) {
+                ok = false;
+                break;
+              }
+            }
+            if (ok) remaining.delete(gIdx);
+          }
+        }
+        const matchedCount = groups.length - remaining.size;
+        matchedGroupsSuffix = ` · <strong>${matchedCount}/${groups.length}</strong> ${unit}${groups.length !== 1 ? 's' : ''} matched`;
+      }
 
       html += `
-        <div class="search-banner" style="margin-bottom: 0.75rem; padding: 0.6rem 0.75rem; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; font-size: 0.78rem; color: #38bdf8; display: flex; align-items: center; justify-content: space-between;">
-          <div>
-            <div style="font-weight: 700; color: #38bdf8; display: flex; align-items: center; gap: 4px;">
-              <span>🔍 ${filterLabel}</span> <code style="background: rgba(255,255,255,0.15); padding: 1px 5px; border-radius: 3px; color: #fff;">${this.escapeHtml(query)}</code>
+        <div class="search-banner" style="margin-bottom: 0.75rem; padding: 0.6rem 0.75rem; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; font-size: 0.78rem; color: #38bdf8; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;">
+          <div style="min-width: 0; flex: 1;">
+            <div style="font-weight: 700; color: #38bdf8; display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+              <span>🔍 ${filterLabel}</span> <code title="${this.escapeHtml(query)}" style="background: rgba(255,255,255,0.15); padding: 1px 5px; border-radius: 3px; color: #fff; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${this.escapeHtml(displayQuery)}</code>
             </div>
             <div style="color: #cbd5e1; font-size: 0.72rem; margin-top: 2px;">
-              Found <strong>${totalMatchCount.toLocaleString()}</strong> record${totalMatchCount !== 1 ? 's' : ''} across <strong>${totalMatchCusts}</strong> program group${totalMatchCusts !== 1 ? 's' : ''}
+              Found <strong>${totalMatchCount.toLocaleString()}</strong> record${totalMatchCount !== 1 ? 's' : ''} across <strong>${totalMatchCusts}</strong> program group${totalMatchCusts !== 1 ? 's' : ''}${matchedGroupsSuffix}
             </div>
           </div>
-          <button type="button" onclick="window.dataStore.setSearchQuery('')" style="background: rgba(255,255,255,0.12); color: #f8fafc; border: 1px solid rgba(255,255,255,0.2); padding: 3px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600; cursor: pointer;" title="Clear Search">
+          <button type="button" onclick="window.dataStore.setSearchQuery('')" style="flex-shrink: 0; background: rgba(255,255,255,0.12); color: #f8fafc; border: 1px solid rgba(255,255,255,0.2); padding: 3px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600; cursor: pointer;" title="Clear Search">
             Clear ✕
           </button>
         </div>
